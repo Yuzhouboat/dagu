@@ -2,6 +2,7 @@
 set -euo pipefail
 version=${1:-0.0.0-review}
 export GOMAXPROCS=2
+bash custom/test-rollback.sh
 python3 -m unittest discover -s scripts/agent-session-links
 go test -p 2 ./internal/runtime/builtin/harness ./internal/runtime/transform ./internal/runtime/builtin/foreach ./internal/runtime ./internal/service/frontend/api/v1
 (
