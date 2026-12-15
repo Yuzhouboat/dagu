@@ -1,0 +1,33 @@
+name: Check Dagu stable releases
+on:
+  schedule:
+    - cron: '23 13 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+concurrency: dagu-upstream-check
+jobs:
+  check:
+    if: github.ref == 'refs/heads/custom'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      candidate: ${{ steps.sync.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: sync
+        run: bash custom/check-upstream.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+  verify:
+    needs: check
+    if: needs.check.outputs.candidate != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/custom-verify.yml
+    with:
+      candidate: ${{ needs.check.outputs.candidate }}
