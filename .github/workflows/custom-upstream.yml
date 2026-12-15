@@ -10,7 +10,7 @@ permissions:
 concurrency: dagu-upstream-check
 jobs:
   check:
-    if: github.ref == 'refs/heads/custom'
+    if: github.repository == 'Yuzhouboat/dagu' && github.ref == 'refs/heads/custom'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:

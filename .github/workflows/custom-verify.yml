@@ -13,6 +13,9 @@ on:
       candidate:
         type: string
         required: true
+concurrency:
+  group: verify-${{ github.ref }}-${{ inputs.candidate || github.sha }}-${{ inputs.version || github.event_name }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
