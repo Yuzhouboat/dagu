@@ -1664,6 +1664,8 @@ func (a *Agent) nodeToModelNode(nodeData runtime.NodeData) *ir.Node {
 		StepOutputsValue: nodeData.State.StepOutputsValue,
 		AgentState:       nodeData.State.AgentState,
 		AgentSession:     ir.CloneAgentSession(nodeData.State.AgentSession),
+		SessionID:        nodeData.State.SessionID,
+		SessionProvider:  nodeData.State.SessionProvider,
 	}
 }
 

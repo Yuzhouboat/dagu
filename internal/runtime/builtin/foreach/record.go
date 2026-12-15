@@ -130,15 +130,17 @@ func bodyStepStatuses(plan *runtime.Plan, masker *masking.Masker) []ir.ForeachBo
 	for _, node := range nodes {
 		data := node.NodeData()
 		step := ir.ForeachBodyStepStatus{
-			Name:         data.Step.Name,
-			ID:           data.Step.ID,
-			Status:       data.State.Status,
-			StartedAt:    stringutil.FormatTime(data.State.StartedAt),
-			FinishedAt:   stringutil.FormatTime(data.State.FinishedAt),
-			RetryCount:   data.State.RetryCount,
-			AgentSession: recordedSession(data.State.AgentSession, masker),
-			ModelUsage:   ir.CloneStepModelUsage(data.State.ModelUsage),
-			Foreach:      data.Step.ExecutorConfig.Type == ir.ExecutorTypeForeach,
+			Name:            data.Step.Name,
+			ID:              data.Step.ID,
+			Status:          data.State.Status,
+			StartedAt:       stringutil.FormatTime(data.State.StartedAt),
+			FinishedAt:      stringutil.FormatTime(data.State.FinishedAt),
+			RetryCount:      data.State.RetryCount,
+			AgentSession:    recordedSession(data.State.AgentSession, masker),
+			SessionID:       data.State.SessionID,
+			SessionProvider: data.State.SessionProvider,
+			ModelUsage:      ir.CloneStepModelUsage(data.State.ModelUsage),
+			Foreach:         data.Step.ExecutorConfig.Type == ir.ExecutorTypeForeach,
 		}
 		if data.State.Error != nil {
 			step.Error = masker.MaskString(data.State.Error.Error())

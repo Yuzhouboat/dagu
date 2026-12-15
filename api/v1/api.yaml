@@ -21501,6 +21501,12 @@ components:
             $ref: "#/components/schemas/PushBackHistoryEntry"
         agentSession:
           $ref: "#/components/schemas/AgentSession"
+        sessionId:
+          type: string
+          description: "Coding-agent CLI session ID of the latest step attempt, persisted with the run"
+        sessionProvider:
+          type: string
+          description: "Actual CLI provider that created sessionId (codex or claude), including fallbacks"
         modelUsage:
           $ref: "#/components/schemas/StepModelUsage"
         connection:
@@ -22801,6 +22807,12 @@ components:
         foreachParent:
           type: string
           description: "For a body step that is itself a foreach, the parent path that lists its items"
+        sessionId:
+          type: string
+          description: "Coding-agent CLI session ID of the latest body-step attempt"
+        sessionProvider:
+          type: string
+          description: "Actual CLI provider that created sessionId (codex or claude), including fallbacks"
         agentSession:
           $ref: "#/components/schemas/AgentSession"
         modelUsage:

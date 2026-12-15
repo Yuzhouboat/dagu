@@ -30,6 +30,8 @@ func TestNodeFieldsRoundTrip(t *testing.T) {
 		Stdout:                 "/tmp/stdout.log",
 		Stderr:                 "/tmp/stderr.log",
 		WorkingDir:             "/tmp/original-work",
+		SessionID:              "11111111-1111-4111-8111-111111111111",
+		SessionProvider:        "codex",
 		StartedAt:              "2024-01-15T10:00:00.000Z",
 		FinishedAt:             "2024-01-15T10:05:00.000Z",
 		RetriedAt:              "2024-01-15T10:01:00.000Z",

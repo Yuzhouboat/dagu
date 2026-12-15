@@ -175,6 +175,11 @@ type AgentSessionHandler interface {
 	GetAgentSession() *ir.AgentSession
 }
 
+// SessionIDProvider reports the CLI session created by the current attempt.
+type SessionIDProvider interface {
+	GetSessionInfo() (id, provider string)
+}
+
 // ProgressCallbackAware reports executor side-channel changes during execution.
 type ProgressCallbackAware interface {
 	SetProgressCallback(func())

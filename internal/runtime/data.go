@@ -123,6 +123,9 @@ type NodeState struct {
 	ToolDefinitions []ir.ToolDefinition
 	// AgentSession stores managed coding-agent state across suspended attempts.
 	AgentSession *ir.AgentSession
+	// SessionID identifies the coding-agent CLI session of the latest attempt.
+	SessionID       string
+	SessionProvider string
 	// ModelUsage is what the step's calls to models used, over every attempt
 	// of the step in this run.
 	ModelUsage *ir.StepModelUsage
@@ -961,6 +964,14 @@ func (d *Data) GetAgentSession() *ir.AgentSession {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return ir.CloneAgentSession(d.inner.State.AgentSession)
+}
+
+// SetSessionInfo records a CLI session and its actual provider atomically.
+func (d *Data) SetSessionInfo(id, provider string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.inner.State.SessionID = id
+	d.inner.State.SessionProvider = provider
 }
 
 // SetModelUsage records what the step's calls to models used.

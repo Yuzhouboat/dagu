@@ -67,7 +67,9 @@ type ForeachBodyStepStatus struct {
 	Stderr     string     `json:"stderr,omitempty"`
 	// AgentSession is the step's agent session, such as the operations of a
 	// browser step, kept as a node of the run status keeps it.
-	AgentSession *AgentSession `json:"agentSession,omitempty"`
+	AgentSession    *AgentSession `json:"agentSession,omitempty"`
+	SessionID       string        `json:"sessionId,omitempty"`
+	SessionProvider string        `json:"sessionProvider,omitempty"`
 	// ModelUsage is what the step's calls to models used.
 	ModelUsage *StepModelUsage `json:"modelUsage,omitempty"`
 	// Foreach marks a body step that is itself a foreach, whose items live

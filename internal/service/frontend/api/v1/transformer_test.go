@@ -643,6 +643,16 @@ func TestToNodeIncludesNormalizedPushBackHistory(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestNodeSessionID(t *testing.T) {
+	id := "11111111-1111-4111-8111-111111111111"
+	result := toNode(&ir.Node{SessionID: id, SessionProvider: "claude"})
+	require.NotNil(t, result.SessionId)
+	assert.Equal(t, id, *result.SessionId)
+	require.NotNil(t, result.SessionProvider)
+	assert.Equal(t, "claude", *result.SessionProvider)
+	assert.Nil(t, toNode(&ir.Node{}).SessionId)
+}
+
 func TestToAgentSession(t *testing.T) {
 	session := toAgentSession(&ir.AgentSession{
 		Provider: "browser",

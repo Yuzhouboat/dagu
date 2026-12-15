@@ -168,6 +168,9 @@ type Node struct {
 	ToolDefinitions []ToolDefinition `json:"toolDefinitions,omitempty"`
 	// AgentSession stores managed coding-agent state for display and durable resume.
 	AgentSession *AgentSession `json:"agentSession,omitempty"`
+	// SessionID identifies the coding-agent CLI session of the latest attempt.
+	SessionID       string `json:"sessionId,omitempty"`
+	SessionProvider string `json:"sessionProvider,omitempty"`
 	// ModelUsage is what the step's calls to models used, over every attempt
 	// of the step in this run.
 	ModelUsage *StepModelUsage `json:"modelUsage,omitempty"`

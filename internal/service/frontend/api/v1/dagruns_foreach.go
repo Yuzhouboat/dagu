@@ -506,6 +506,12 @@ func (a *API) readForeachItem(node foreachStep, item string) (api.ForeachItem, e
 			HasStderr:   step.Stderr != "",
 		}
 		entry.AgentSession = toAgentSession(step.AgentSession)
+		if step.SessionID != "" {
+			entry.SessionId = ptrOf(step.SessionID)
+			if step.SessionProvider != "" {
+				entry.SessionProvider = ptrOf(step.SessionProvider)
+			}
+		}
 		entry.ModelUsage = toStepModelUsage(step.ModelUsage)
 		if step.Foreach {
 			entry.ForeachParent = ptrOf(logpath.ForeachNestedParent(itemDir, item, step.Name, bodyStepNames(record)))

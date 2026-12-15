@@ -315,6 +315,9 @@ func (e *stepSetupError) Unwrap() error {
 }
 
 func (e *StepExecutor) setupExecutorSideChannels(cmd executor.Executor, node *Node) {
+	if _, ok := cmd.(executor.SessionIDProvider); ok {
+		node.SetSessionInfo("", "")
+	}
 	if chatHandler, ok := cmd.(executor.ChatMessageHandler); ok {
 		if messages := node.GetChatMessages(); len(messages) > 0 {
 			chatHandler.SetContext(messages)
@@ -345,6 +348,9 @@ func (e *StepExecutor) setupExecutorSideChannels(cmd executor.Executor, node *No
 }
 
 func (e *StepExecutor) captureLiveExecutorSideChannels(cmd executor.Executor, node *Node) {
+	if provider, ok := cmd.(executor.SessionIDProvider); ok {
+		node.SetSessionInfo(provider.GetSessionInfo())
+	}
 	if chatHandler, ok := cmd.(executor.ChatMessageHandler); ok {
 		node.SetChatMessages(chatHandler.GetMessages())
 	}
@@ -354,6 +360,9 @@ func (e *StepExecutor) captureLiveExecutorSideChannels(cmd executor.Executor, no
 }
 
 func (e *StepExecutor) captureExecutorSideChannels(cmd executor.Executor, node *Node) {
+	if provider, ok := cmd.(executor.SessionIDProvider); ok {
+		node.SetSessionInfo(provider.GetSessionInfo())
+	}
 	if statusDetailsProvider, ok := cmd.(executor.StatusDetailsProvider); ok {
 		node.SetStatusDetails(statusDetailsProvider.GetStatusDetails())
 	}

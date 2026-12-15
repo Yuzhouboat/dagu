@@ -46,17 +46,19 @@ var _ executor.ProgressCallbackAware = (*harnessExecutor)(nil)
 var _ executor.NodeStatusDeterminer = (*harnessExecutor)(nil)
 var _ executor.PushBackAware = (*harnessExecutor)(nil)
 var _ executor.PushBackPreviousStdoutAware = (*harnessExecutor)(nil)
+var _ executor.SessionIDProvider = (*harnessExecutor)(nil)
 
 const failedStdoutTailLimit = 1024
 
 type providerConfig struct {
-	name       string
-	provider   *providerDescriptor
-	definition *ir.HarnessDefinition
-	flags      map[string]any
-	managed    bool
-	required   bool
-	modeReason string
+	name                string
+	provider            *providerDescriptor
+	definition          *ir.HarnessDefinition
+	flags               map[string]any
+	managed             bool
+	required            bool
+	modeReason          string
+	unwrapSessionResult bool
 }
 
 type containerRunResult struct {
@@ -87,6 +89,8 @@ type harnessExecutor struct {
 	pushBackIteration      int
 	pushBackPreviousStdout string
 	agentSession           *ir.AgentSession
+	sessionID              string
+	sessionProvider        string
 	progressCallback       func()
 	managedHost            opencodehost.Config
 	promptSubmitted        bool
@@ -338,6 +342,15 @@ func (e *harnessExecutor) isStopRequested() bool {
 
 // runOnce dispatches one provider attempt to its protocol and execution backend.
 func (e *harnessExecutor) runOnce(ctx context.Context, cfg providerConfig) (*os.File, error) {
+	e.mu.Lock()
+	hadSession := e.sessionID != ""
+	e.sessionID = ""
+	e.sessionProvider = ""
+	callback := e.progressCallback
+	e.mu.Unlock()
+	if hadSession && callback != nil {
+		callback()
+	}
 	hasRootContainer := rootContainerConfigured(ctx)
 	if untrusted.FromContext(ctx) != nil {
 		// An untrusted step runs its agent as a process of the host, never in a
@@ -403,15 +416,40 @@ func (e *harnessExecutor) runOnce(ctx context.Context, cfg providerConfig) (*os.
 	// A coding agent's command line does not report what its models used.
 	modelusage.FromContext(ctx).MarkNotReported(cfg.name)
 
-	if e.step.Container != nil {
-		return e.runContainerOnce(ctx, cfg)
+	decodeClaude := false
+	if cfg.name == "claude" && cfg.definition == nil && !sessionPersistenceDisabled(cfg) {
+		format, _ := cfg.flags["output_format"].(string)
+		if format == "" {
+			format, _ = cfg.flags["output-format"].(string)
+		}
+		if format == "" || format == "text" {
+			cfg.flags = maps.Clone(cfg.flags)
+			if cfg.flags == nil {
+				cfg.flags = make(map[string]any)
+			}
+			delete(cfg.flags, "output-format")
+			cfg.flags["output_format"] = "json"
+			cfg.unwrapSessionResult = true
+			decodeClaude = true
+		}
 	}
-
-	if hasRootContainer {
-		return e.runSharedContainerOnce(ctx, cfg)
+	var stdout *os.File
+	var err error
+	switch {
+	case e.step.Container != nil:
+		stdout, err = e.runContainerOnce(ctx, cfg)
+	case hasRootContainer:
+		stdout, err = e.runSharedContainerOnce(ctx, cfg)
+	default:
+		stdout, err = e.runHostSubprocessOnce(ctx, cfg)
 	}
-
-	return e.runHostSubprocessOnce(ctx, cfg)
+	if err == nil && cfg.name == "claude" && !sessionPersistenceDisabled(cfg) {
+		return e.captureClaudeSession(stdout, decodeClaude)
+	}
+	if err == nil && cfg.name == "codex" && fmt.Sprint(cfg.flags["json"]) == "true" && fmt.Sprint(cfg.flags["ephemeral"]) != "true" {
+		e.captureCodexJSON(stdout)
+	}
+	return stdout, err
 }
 
 func rootContainerConfigured(ctx context.Context) bool {
@@ -431,7 +469,7 @@ func (e *harnessExecutor) runHostSubprocessOnce(ctx context.Context, cfg provide
 	}
 
 	env := runtime.GetEnv(ctx)
-	tw := executor.NewTailWriterWithEncoding(e.stderrWriter(), 0, env.LogEncodingCharset)
+	tw := executor.NewTailWriterWithEncoding(e.sessionStderr(cfg), 0, env.LogEncodingCharset)
 	e.stderrTail = tw
 	args, stdin, err := cfg.buildInvocation(e.effectivePrompt(), e.script)
 	if err != nil {
@@ -464,7 +502,7 @@ func (e *harnessExecutor) runHostSubprocessOnce(ctx context.Context, cfg provide
 		}
 	}
 
-	return e.startAndWaitLocked(ctx, cmd, stdout, tw, env.LogEncodingCharset)
+	return e.startAndWaitLocked(ctx, cmd, stdout, tw, env.LogEncodingCharset, cfg)
 }
 
 func (e *harnessExecutor) invocationCommand(ctx context.Context, cfg providerConfig, args []string, stdin io.Reader, stdout *os.File, stderr io.Writer) (*exec.Cmd, error) {
@@ -606,7 +644,7 @@ func (e *harnessExecutor) runContainerOnce(ctx context.Context, cfg providerConf
 	}
 
 	env := runtime.GetEnv(ctx)
-	tw := executor.NewTailWriterWithEncoding(e.stderrWriter(), 0, env.LogEncodingCharset)
+	tw := executor.NewTailWriterWithEncoding(e.sessionStderr(cfg), 0, env.LogEncodingCharset)
 	e.stderrTail = tw
 
 	args, stdin, err := cfg.buildInvocation(e.effectivePrompt(), e.script)
@@ -749,6 +787,7 @@ func (e *harnessExecutor) runContainerOnce(ctx context.Context, cfg providerConf
 		if exitCode == 0 {
 			e.exitCode = exitCodeFromError(runErr)
 		}
+		e.recordFailedSession(cfg, stdout)
 		stdoutTail, tailErr := readSpoolTail(stdout, failedStdoutTailLimit, env.LogEncodingCharset)
 		_ = cleanupStdoutSpool(stdout)
 		if tailErr != nil {
@@ -786,7 +825,7 @@ func (e *harnessExecutor) runSharedContainerOnce(ctx context.Context, cfg provid
 	}
 
 	env := runtime.GetEnv(ctx)
-	tw := executor.NewTailWriterWithEncoding(e.stderrWriter(), 0, env.LogEncodingCharset)
+	tw := executor.NewTailWriterWithEncoding(e.sessionStderr(cfg), 0, env.LogEncodingCharset)
 	e.stderrTail = tw
 
 	args, stdin, err := cfg.buildInvocation(e.effectivePrompt(), e.script)
@@ -839,6 +878,7 @@ func (e *harnessExecutor) runSharedContainerOnce(ctx context.Context, cfg provid
 		} else if exitCode == 0 {
 			e.exitCode = exitCodeFromError(runErr)
 		}
+		e.recordFailedSession(cfg, stdout)
 		stdoutTail, tailErr := readSpoolTail(stdout, failedStdoutTailLimit, env.LogEncodingCharset)
 		_ = cleanupStdoutSpool(stdout)
 		if tailErr != nil {
@@ -887,7 +927,7 @@ func sharedContainerHarnessEnv(userEnv map[string]string) []string {
 	return envs
 }
 
-func (e *harnessExecutor) startAndWaitLocked(ctx context.Context, cmd *exec.Cmd, stdout *os.File, tw *executor.TailWriter, logEncoding string) (*os.File, error) {
+func (e *harnessExecutor) startAndWaitLocked(ctx context.Context, cmd *exec.Cmd, stdout *os.File, tw *executor.TailWriter, logEncoding string, cfg providerConfig) (*os.File, error) {
 	process, err := untrusted.StartManagedProcess(ctx, cmd)
 	if err != nil {
 		e.exitCode = exitCodeFromError(err)
@@ -919,6 +959,7 @@ func (e *harnessExecutor) startAndWaitLocked(ctx context.Context, cmd *exec.Cmd,
 	case err := <-waitDone:
 		if err != nil {
 			e.exitCode = exitCodeFromError(err)
+			e.recordFailedSession(cfg, stdout)
 			stdoutTail, tailErr := readSpoolTail(stdout, failedStdoutTailLimit, logEncoding)
 			_ = cleanupStdoutSpool(stdout)
 			if tailErr != nil {

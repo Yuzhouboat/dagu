@@ -8614,6 +8614,10 @@ export interface components {
             /** @description Chronological push-back history for this step */
             pushBackHistory?: components["schemas"]["PushBackHistoryEntry"][];
             agentSession?: components["schemas"]["AgentSession"];
+            /** @description Coding-agent CLI session ID of the latest step attempt, persisted with the run */
+            sessionId?: string;
+            /** @description Actual CLI provider that created sessionId (codex or claude), including fallbacks */
+            sessionProvider?: string;
             modelUsage?: components["schemas"]["StepModelUsage"];
             connection?: components["schemas"]["NodeConnection"];
         };
@@ -9256,6 +9260,10 @@ export interface components {
             hasStderr: boolean;
             /** @description For a body step that is itself a foreach, the parent path that lists its items */
             foreachParent?: string;
+            /** @description Coding-agent CLI session ID of the latest body-step attempt */
+            sessionId?: string;
+            /** @description Actual CLI provider that created sessionId (codex or claude), including fallbacks */
+            sessionProvider?: string;
             agentSession?: components["schemas"]["AgentSession"];
             modelUsage?: components["schemas"]["StepModelUsage"];
         };

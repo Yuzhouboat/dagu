@@ -696,6 +696,12 @@ func toNode(node *ir.Node) api.Node {
 		RejectionReason:        ptrOf(node.RejectionReason),
 		ApprovalIteration:      ptrOf(node.ApprovalIteration),
 	}
+	if node.SessionID != "" {
+		result.SessionId = ptrOf(node.SessionID)
+		if node.SessionProvider != "" {
+			result.SessionProvider = ptrOf(node.SessionProvider)
+		}
+	}
 	if node.AgentSession != nil {
 		result.AgentSession = toAgentSession(node.AgentSession)
 	}
