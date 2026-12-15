@@ -15,6 +15,7 @@ cp -r ui/dist/. internal/service/frontend/assets/
 mkdir -p .local
 go build -p 2 -buildvcs=false -ldflags "-X main.version=$version" -o .local/dagu ./cmd
 export DAGU_E2E_BIN="$PWD/.local/dagu"
+bash custom/smoke.sh "$DAGU_E2E_BIN"
 cd ui
 pnpm exec playwright install --with-deps chromium
 pnpm exec playwright test agent-session-actions.spec.ts --project=chromium

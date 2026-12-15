@@ -12,9 +12,11 @@ if [[ -n $(gh pr list --head "$branch" --state all --json number --jq '.[0].numb
 if git ls-remote --exit-code origin "refs/heads/$branch" >/dev/null; then exit 0; fi
 git config user.name 'github-actions[bot]'
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-if ! git merge --no-commit --no-ff "$sha"; then
-  files=$(git diff --name-only --diff-filter=U)
-  [[ -n $files ]]
+git merge --no-commit --no-ff "$sha" || git rev-parse --verify MERGE_HEAD
+# Preserve our workflows and the initial archived copies across upgrades.
+git restore --source=HEAD --staged --worktree -- .github/workflows .github/upstream-workflows
+files=$(git diff --name-only --diff-filter=U)
+if [[ -n $files ]]; then
   title="Resolve Dagu $tag merge conflicts"
   if [[ -z $(gh issue list --state all --search "in:title $title" --json title --jq '.[].title' | grep -Fx "$title" || true) ]]; then
     gh issue create --title "$title" --body "Upstream $sha conflicts with $(git rev-parse HEAD). Deployment unchanged. Review these paths before preparing a manual upgrade PR.
@@ -24,8 +26,6 @@ $files"
   echo "::warning::Merge conflicts for $tag. Production remains unchanged."
   exit 0
 fi
-# Keep the private repository's release and permissions policy.
-git restore --source=HEAD --staged --worktree -- .github/workflows
 git commit -m "Merge Dagu $tag for compatibility review"
 echo "candidate=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 git push origin "HEAD:refs/heads/$branch"

@@ -21,3 +21,8 @@ for path in Path(sys.argv[1], "data/dag-runs").rglob("status.jsonl"):
             sessions += 1
 assert runs and sessions
 print(f"Verified {runs} historical attempts and {sessions} session references")
+if "--fixture" in sys.argv:
+    assert {(n.get("sessionProvider"), n.get("sessionId")) for n in actual["nodes"]} == {
+        ("codex", "11111111-1111-4111-8111-111111111111"),
+        ("claude", "22222222-2222-4222-8222-222222222222"),
+    }
