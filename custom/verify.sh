@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 version=${1:-0.0.0-review}
-export GOMAXPROCS=2
+export GOMAXPROCS=${GOMAXPROCS:-2}
 bash custom/test-rollback.sh
 python3 -m unittest discover -s scripts/agent-session-links
-go test -p 2 ./internal/runtime/builtin/harness ./internal/runtime/transform ./internal/runtime/builtin/foreach ./internal/runtime ./internal/service/frontend/api/v1
+go test -p "$GOMAXPROCS" ./internal/runtime/builtin/harness ./internal/runtime/transform ./internal/runtime/builtin/foreach ./internal/runtime ./internal/service/frontend/api/v1
 (
   cd ui
   pnpm install --frozen-lockfile
@@ -14,7 +14,7 @@ go test -p 2 ./internal/runtime/builtin/harness ./internal/runtime/transform ./i
 )
 cp -r ui/dist/. internal/service/frontend/assets/
 mkdir -p .local
-go build -p 2 -buildvcs=false -ldflags "-X main.version=$version" -o .local/dagu ./cmd
+go build -trimpath -p "$GOMAXPROCS" -buildvcs=false -ldflags "-X main.version=$version" -o .local/dagu ./cmd
 export DAGU_E2E_BIN="$PWD/.local/dagu"
 bash custom/smoke.sh "$DAGU_E2E_BIN"
 cd ui

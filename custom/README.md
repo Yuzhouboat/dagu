@@ -1,11 +1,11 @@
 # Native session deployment
 
-The private default branch is `custom`. Track stable tags from
+The default branch is `custom`. Track stable tags from
 https://github.com/dagucloud/dagu. The daily check runs at 13:23 UTC.
 It opens an issue on a merge conflict. A clean merge creates an upgrade
 branch and attempts a PR, with an issue linking to the comparison if GitHub
 denies PR creation. Review upstream workflow changes separately. The files
-in .github/upstream-workflows are archived copies. The private workflows do
+in .github/upstream-workflows are archived copies. The custom workflows do
 not deploy. Check the Actions run as well as the PR before merging.
 
 ## Verify a candidate

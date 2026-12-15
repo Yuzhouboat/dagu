@@ -34,7 +34,7 @@ gh pr create --base custom --head "$branch" --title "Review Dagu $tag" --body "#
 Evaluate upstream $tag ($sha) with the local CLI continuation features.
 
 ## Changes
-Merge the upstream release while retaining private CI workflows.
+Merge the upstream release while retaining custom CI workflows.
 
 ## Core change
 Review the upstream diff and release notes at https://github.com/dagucloud/dagu/releases/tag/$tag.
