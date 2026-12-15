@@ -52,3 +52,37 @@ describe('StepDetailsDrawer', () => {
     expect(dialog).toContainElement(document.activeElement as HTMLElement);
   });
 });
+
+describe('CLI continuation in the step drawer', () => {
+  it.each(['codex', 'claude'])(
+    'offers the persisted %s session next to run details',
+    (sessionProvider) => {
+      const step = { name: 'code' } as Step;
+      render(
+        <StepDetailsDrawer
+          isOpen
+          onClose={vi.fn()}
+          step={step}
+          node={
+            {
+              step,
+              sessionId: '11111111-1111-4111-8111-111111111111',
+              sessionProvider,
+              startedAt: '',
+              finishedAt: '',
+              retryCount: 0,
+              doneCount: 1,
+            } as never
+          }
+        />
+      );
+      expect(screen.getByText('Session ID')).toBeInTheDocument();
+      expect(
+        screen.getByRole('link', { name: 'Continue in terminal' })
+      ).toHaveAttribute(
+        'href',
+        `dagu-agent://resume/${sessionProvider}/11111111-1111-4111-8111-111111111111`
+      );
+    }
+  );
+});

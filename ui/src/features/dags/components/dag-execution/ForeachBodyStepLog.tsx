@@ -42,12 +42,10 @@ function ForeachBodyStepLog({
     foreach.item,
     isActiveNodeStatus(status)
   );
-  const recorded = data?.steps.find(
-    (step) => step.name === bodyStepName
-  )?.status;
+  const recorded = data?.steps.find((step) => step.name === bodyStepName);
   React.useEffect(() => {
     if (recorded !== undefined) {
-      setStatus(recorded);
+      setStatus(recorded.status);
     }
   }, [recorded]);
 
@@ -59,6 +57,14 @@ function ForeachBodyStepLog({
       dagRun={dagRun}
       stream={stream}
       status={status}
+      session={
+        recorded
+          ? {
+              sessionId: recorded.sessionId,
+              sessionProvider: recorded.sessionProvider,
+            }
+          : undefined
+      }
       foreach={foreach}
       pageView={pageView}
     />

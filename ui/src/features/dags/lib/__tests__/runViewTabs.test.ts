@@ -265,3 +265,38 @@ describe('fallbackRunTab', () => {
     ).toBe('chat');
   });
 });
+
+describe('CLI session run views', () => {
+  it.each(['codex', 'claude'])(
+    'shows the Agent sessions view for %s without managed state',
+    (sessionProvider) => {
+      const facts = runViewFacts(
+        run({
+          nodes: [
+            node({
+              sessionId: '11111111-1111-4111-8111-111111111111',
+              sessionProvider,
+            }),
+          ],
+        }),
+        { artifactEnabled: false }
+      );
+      expect(visibleRunTabs(facts)).toContain('agent');
+      expect(facts.agentWaiting).toBe(0);
+    }
+  );
+  it('does not add a CLI session view for another provider', () => {
+    const facts = runViewFacts(
+      run({
+        nodes: [
+          node({
+            sessionId: '11111111-1111-4111-8111-111111111111',
+            sessionProvider: 'gemini',
+          }),
+        ],
+      }),
+      { artifactEnabled: false }
+    );
+    expect(facts.hasAgentSessions).toBe(false);
+  });
+});

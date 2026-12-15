@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Yota Hamada
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { hasAgentSession } from '@/lib/cli-session';
 import { components, Status } from '@/api/v1/schema';
 import { getManualActionState } from '@/features/dag-runs/lib/manualActionState';
 
@@ -44,7 +45,7 @@ export function runViewFacts(
   opts: { artifactEnabled: boolean }
 ): RunViewFacts {
   const nodes = dagRun.nodes ?? [];
-  const agentNodes = nodes.filter((node) => !!node.agentSession);
+  const agentNodes = nodes.filter(hasAgentSession);
   const { waitingApprovalNodes, waitingHumanTaskNodes, hasHumanTaskWork } =
     getManualActionState(dagRun);
   return {

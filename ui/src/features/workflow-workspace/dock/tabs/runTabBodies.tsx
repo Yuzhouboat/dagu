@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Yota Hamada
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { hasAgentSession } from '@/lib/cli-session';
 import {
   useCallback,
   useMemo,
@@ -402,7 +403,7 @@ function sessionStep(
 ): string | null {
   if (step === null) return null;
   const found = details.nodes?.some(
-    (node) => node.step.name === step && !!node.agentSession
+    (node) => node.step.name === step && hasAgentSession(node)
   );
   return found ? step : null;
 }

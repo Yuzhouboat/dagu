@@ -133,3 +133,30 @@ describe('ForeachBodyStepLog', () => {
     expect(api.logOptions.every((o) => o.refreshInterval === 0)).toBe(true);
   });
 });
+
+describe('Foreach CLI session continuation', () => {
+  it.each(['codex', 'claude'])(
+    'uses %s metadata from the body-step record',
+    (sessionProvider) => {
+      const body = api.items.succeeded.steps[0]! as Record<string, unknown>;
+      body.sessionId = '11111111-1111-4111-8111-111111111111';
+      body.sessionProvider = sessionProvider;
+      api.bodyStatus = 'succeeded';
+      try {
+        render(
+          <ForeachBodyStepLog {...props} initialStatus={NodeStatus.Success} />,
+          { wrapper: UserPreferencesProvider }
+        );
+        expect(
+          screen.getByRole('link', { name: 'Continue in terminal' })
+        ).toHaveAttribute(
+          'href',
+          `dagu-agent://resume/${sessionProvider}/11111111-1111-4111-8111-111111111111`
+        );
+      } finally {
+        delete body.sessionId;
+        delete body.sessionProvider;
+      }
+    }
+  );
+});

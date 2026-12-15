@@ -12,6 +12,8 @@ import { useMemo, type MouseEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { NodeStatus, Stream } from '@/api/v1/schema';
 import { Button } from '@/components/ui/button';
+import { AgentSessionActions } from '@/features/dags/components/agent-session/AgentSessionActions';
+import { cliSession } from '@/lib/cli-session';
 import { CommandDisplay } from '@/components/ui/command-display';
 import { PanelMessage } from '@/components/ui/panel-message';
 import RelativeTime from '@/components/ui/relative-time';
@@ -550,6 +552,9 @@ function TimingFacts({ node }: { node: ApiNode }) {
   const rows: Array<[string, ReactNode]> = [];
   if (startedAt) rows.push(['Started', startedAt]);
   if (finishedAt) rows.push(['Finished', finishedAt]);
+  if (node.sessionId) {
+    rows.push(['Session ID', <code key="session-id">{node.sessionId}</code>]);
+  }
   if (startedAt && duration !== null) {
     rows.push([
       'Duration',
@@ -676,6 +681,7 @@ export function StepFacts({
       <ErrorCards node={node} />
       <ConnectionFacts node={node} workspace={holder.workspace} />
       <TimingFacts node={node} />
+      <AgentSessionActions {...cliSession(node)} />
       {full && <RepeatPolicy node={node} />}
       <ManualAudit node={node} />
 

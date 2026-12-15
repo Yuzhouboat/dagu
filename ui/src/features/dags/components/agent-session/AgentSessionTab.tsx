@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Yota Hamada
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { cliSession, hasAgentSession, resumeSession } from '@/lib/cli-session';
+import { AgentSessionActions } from './AgentSessionActions';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { RelativeTime } from '@/components/ui/relative-time';
@@ -597,6 +599,28 @@ function AgentSessionCard({
   );
 }
 
+function CLISessionCard({ node }: { node: NodeData }) {
+  const ref = cliSession(node);
+  const session = resumeSession(ref);
+  if (!session) return null;
+  return (
+    <section className="space-y-2 rounded-md border border-border p-3">
+      <h3 className="text-sm font-medium">
+        {node.step.name} · {session.label}
+      </h3>
+      <dl className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+        <dt className="text-muted-foreground">
+          <I18nText text="Session ID" />
+        </dt>
+        <dd className="min-w-0 break-all">
+          <code>{ref.sessionId}</code>
+        </dd>
+      </dl>
+      <AgentSessionActions {...ref} />
+    </section>
+  );
+}
+
 function preferredAgentNode(nodes: NodeData[]) {
   return (
     nodes.find(
@@ -619,7 +643,7 @@ export function AgentSessionTab({
   selectedStep,
   onSelectedStepChange,
 }: Props) {
-  const nodes = (dagRun.nodes || []).filter((node) => !!node.agentSession);
+  const nodes = (dagRun.nodes || []).filter(hasAgentSession);
   const tabGroupId = React.useId();
   const panelId = `${tabGroupId}-panel`;
   const selectedNode =
@@ -636,7 +660,7 @@ export function AgentSessionTab({
   if (!selectedNode) {
     return (
       <div className="py-8 text-center text-sm text-muted-foreground">
-        <I18nText text={"No managed agent sessions in this run."} />
+        <I18nText text={"No agent sessions in this run."} />
       </div>
     );
   }
@@ -701,10 +725,10 @@ export function AgentSessionTab({
                 <span>{node.step.name}</span>
                 <span
                   className={`rounded-full border px-1.5 py-0.5 text-[11px] ${stateClasses(
-                    node.agentSession!.state
+                    node.agentSession?.state ?? 'completed'
                   )}`}
                 >
-                  {node.agentSession!.state}
+                  {node.agentSession?.state ?? node.statusLabel ?? 'CLI session'}
                 </span>
               </Tab>
             );
@@ -720,12 +744,16 @@ export function AgentSessionTab({
             }
           : {})}
       >
-        <AgentSessionCard
-          key={selectedNode.step.name}
-          node={selectedNode}
-          dagRun={dagRun}
-          onChanged={onChanged}
-        />
+        {selectedNode.agentSession ? (
+          <AgentSessionCard
+            key={selectedNode.step.name}
+            node={selectedNode}
+            dagRun={dagRun}
+            onChanged={onChanged}
+          />
+        ) : (
+          <CLISessionCard node={selectedNode} />
+        )}
       </div>
     </div>
   );

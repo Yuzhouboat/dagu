@@ -173,3 +173,32 @@ describe('StepLog stream switch', () => {
     ).toHaveValue('');
   });
 });
+
+describe('CLI continuation in full-page logs', () => {
+  it.each(['codex', 'claude'])(
+    'finds %s session metadata in the run when no node prop is passed',
+    (sessionProvider) => {
+      renderLog({
+        dagRun: {
+          nodes: [
+            {
+              step: { name: props.stepName },
+              sessionId: '11111111-1111-4111-8111-111111111111',
+              sessionProvider,
+            },
+          ],
+        } as never,
+      });
+      expect(
+        screen.getByRole('link', { name: 'Continue in terminal' })
+      ).toHaveAttribute(
+        'href',
+        `dagu-agent://resume/${sessionProvider}/11111111-1111-4111-8111-111111111111`
+      );
+      expect(screen.getByRole('button', { name: 'stdout' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    }
+  );
+});

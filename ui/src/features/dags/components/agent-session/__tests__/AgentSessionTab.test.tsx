@@ -415,3 +415,38 @@ describe('AgentSessionTab', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('CLI sessions in Agent sessions', () => {
+  it.each(['codex', 'claude'])(
+    'shows %s session details and continuation without managed controls',
+    (sessionProvider) => {
+      render(
+        <AgentSessionTab
+          dagRun={dagRun([
+            {
+              step: { name: 'code' },
+              status: NodeStatus.Success,
+              sessionId: '11111111-1111-4111-8111-111111111111',
+              sessionProvider,
+            } as never,
+          ])}
+          onChanged={vi.fn()}
+          selectedStep="code"
+          onSelectedStepChange={vi.fn()}
+        />
+      );
+      expect(
+        screen.getByText('11111111-1111-4111-8111-111111111111')
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('link', { name: 'Continue in terminal' })
+      ).toHaveAttribute(
+        'href',
+        `dagu-agent://resume/${sessionProvider}/11111111-1111-4111-8111-111111111111`
+      );
+      expect(
+        screen.queryByRole('button', { name: 'Start clean session' })
+      ).not.toBeInTheDocument();
+    }
+  );
+});

@@ -55,7 +55,8 @@ vi.mock('../useStepRunActions', async (importOriginal) => ({
 function renderFacts(
   step: ApiNode,
   status = Status.Success,
-  extra: Partial<ApiDAGRunDetails> = {}
+  extra: Partial<ApiDAGRunDetails> = {},
+  variant: 'full' | 'details' = 'full'
 ) {
   return render(
     <MemoryRouter>
@@ -66,6 +67,7 @@ function renderFacts(
           target={{ step: step.step.name }}
           holder={run('run-1', [step], status, extra)}
           node={step}
+          variant={variant}
         />
       </ConfigContext.Provider>
     </MemoryRouter>
@@ -224,14 +226,24 @@ describe('StepFacts details variant', () => {
         retryCount: 1,
         rejectedBy: 'alice',
         rejectionReason: 'wrong input',
+        sessionId: '11111111-1111-4111-8111-111111111111',
       }),
       Status.Failed
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent('exit status 2');
-    for (const label of ['Started', 'Finished', 'Duration', 'Retries']) {
+    for (const label of [
+      'Started',
+      'Finished',
+      'Duration',
+      'Retries',
+      'Session ID',
+    ]) {
       expect(screen.getByText(label)).toBeInTheDocument();
     }
+    expect(
+      screen.getByText('11111111-1111-4111-8111-111111111111')
+    ).toBeInTheDocument();
     expect(screen.getByText('Rejected by:')).toBeInTheDocument();
     expect(screen.getByText('wrong input')).toBeInTheDocument();
   });
@@ -379,5 +391,40 @@ describe('StepFacts connection', () => {
       'work-google'
     );
     expect(screen.queryByRole('link', { name: 'Reconnect' })).toBeNull();
+  });
+});
+
+describe('CLI session continuation in step facts', () => {
+  it.each(['codex', 'claude'])(
+    'offers %s continuation in both Details and Output',
+    (sessionProvider) => {
+      const n = node('code', NodeStatus.Success, {
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        sessionProvider,
+      });
+      const view = renderFacts(n, Status.Success, {}, 'details');
+      expect(
+        screen.getByRole('link', { name: 'Continue in terminal' })
+      ).toHaveAttribute(
+        'href',
+        expect.stringContaining(`/resume/${sessionProvider}/`)
+      );
+      view.unmount();
+      renderFacts(n);
+      expect(
+        screen.getByRole('link', { name: 'Continue in terminal' })
+      ).toBeInTheDocument();
+    }
+  );
+  it('does not offer continuation for another harness provider', () => {
+    renderFacts(
+      node('other', NodeStatus.Success, {
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        sessionProvider: 'opencode',
+      })
+    );
+    expect(
+      screen.queryByRole('link', { name: 'Continue in terminal' })
+    ).not.toBeInTheDocument();
   });
 });

@@ -14,6 +14,8 @@ import { StepSideDrawer } from './StepSideDrawer';
 import { ForeachItemsSection, type OpenBodyStepLog } from './foreach';
 import { I18nText } from '@/i18n/I18nText';
 import { I18nProps } from '@/i18n/I18nProps';
+import { AgentSessionActions } from '../agent-session/AgentSessionActions';
+import { cliSession } from '@/lib/cli-session';
 
 type Step = components['schemas']['Step'];
 type Node = components['schemas']['Node'];
@@ -64,6 +66,8 @@ function StepRuntimeSection({
   const infoRows: Array<[string, React.ReactNode]> = [];
   if (startedAt) infoRows.push(['Started', startedAt]);
   if (finishedAt) infoRows.push(['Finished', finishedAt]);
+  if (node.sessionId)
+    infoRows.push(['Session ID', <code key="session">{node.sessionId}</code>]);
   if (duration) infoRows.push(['Duration', duration]);
   if (node.retryCount > 0) infoRows.push(['Retries', String(node.retryCount)]);
   if (node.doneCount > 1)
@@ -114,6 +118,7 @@ function StepRuntimeSection({
           ))}
         </dl>
       )}
+      <AgentSessionActions {...cliSession(node)} />
       {onViewLog && (
         <div className="flex flex-wrap gap-2">
           <button

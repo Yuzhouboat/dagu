@@ -48,6 +48,8 @@ import {
   useLogOrder,
 } from './LogOrderToggle';
 import { LogViewModeSwitch, type LogViewMode } from './LogViewModeSwitch';
+import { AgentSessionActions } from '../agent-session/AgentSessionActions';
+import { cliSession, type CLISessionRef } from '@/lib/cli-session';
 
 const TAIL_THRESHOLD_PX = 4;
 const SSE_TAIL_LINES = 1000;
@@ -94,6 +96,7 @@ type Props = {
   pageView?: boolean;
   /** Controls of the host at the end of the toolbar, such as a link to the log page. */
   toolbarExtra?: React.ReactNode;
+  session?: CLISessionRef;
 };
 
 type ContentProps = Props & {
@@ -167,7 +170,16 @@ function StepLogContent({
   onStreamChange,
   pageView = true,
   toolbarExtra,
+  session,
 }: ContentProps) {
+  const cliSessionForLog = (): CLISessionRef => {
+    const recordedNode =
+      node ??
+      (!foreach
+        ? dagRun?.nodes?.find((entry) => entry.step?.name === stepName)
+        : undefined);
+    return recordedNode ? cliSession(recordedNode) : {};
+  };
   const { ts } = useI18n();
   const remoteNode = useRemoteNode();
   const config = useConfig();
@@ -636,6 +648,7 @@ function StepLogContent({
             </ToggleGroup>
           )}
           <LogOrderToggle newestFirst={newestFirst} onToggle={toggleOrder} />
+          <AgentSessionActions {...(session ?? cliSessionForLog())} />
           {showNavigation && pageView && (
             <LogViewModeSwitch
               value={viewMode}

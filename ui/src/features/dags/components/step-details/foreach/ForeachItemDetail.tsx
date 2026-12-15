@@ -7,6 +7,7 @@ import { isActiveNodeStatus } from '@/lib/status-utils';
 import { RetryCount } from '@/components/ui/retry-count';
 import { cn } from '@/lib/utils';
 import { I18nText } from '@/i18n/I18nText';
+import { AgentSessionActions } from '../../agent-session/AgentSessionActions';
 import { I18nProps } from '@/i18n/I18nProps';
 import { useI18n } from '@/i18n/I18nProvider';
 import { Maximize2 } from 'lucide-react';
@@ -167,6 +168,10 @@ function BodyStepRow({
           )}
         </div>
       </div>
+      <AgentSessionActions
+        sessionId={step.sessionId}
+        sessionProvider={step.sessionProvider}
+      />
       {step.error && (
         <div
           className="truncate border-t border-border/60 px-2 py-1 text-xs text-destructive"

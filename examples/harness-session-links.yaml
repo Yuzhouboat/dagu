@@ -1,0 +1,14 @@
+description: "Persist native Codex and Claude Code sessions for terminal continuation"
+working_dir: .
+steps:
+  - id: codex_session
+    action: harness.run
+    with:
+      provider: codex
+      sandbox: read-only
+      prompt: "Without using tools or changing files, reply in English: Codex session ready."
+  - id: claude_session
+    action: harness.run
+    with:
+      provider: claude
+      prompt: "Without using tools or changing files, reply in English: Claude Code session ready."
