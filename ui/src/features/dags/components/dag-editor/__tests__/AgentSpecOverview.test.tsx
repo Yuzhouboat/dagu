@@ -1,9 +1,9 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { components, AgentTaskStatus, DAGType } from '@/api/v1/schema';
 import { render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import userEvent from '@/test/userEvent';
 import React from 'react';
 import { describe, expect, it } from 'vitest';
 import { AgentSpecOverview } from '../AgentSpecOverview';

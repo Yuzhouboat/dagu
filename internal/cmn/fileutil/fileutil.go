@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package fileutil
@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
 )
 
 // Common errors for file operations
@@ -63,7 +64,17 @@ func IsFile(path string) bool {
 // OpenOrCreateFile opens or creates the named file for appending with synchronous I/O and sets permissions to 0600.
 // It returns the opened *os.File or a non-nil error if the operation fails.
 func OpenOrCreateFile(filepath string) (*os.File, error) {
-	return openOrCreateFile(filepath, os.O_SYNC)
+	return openOrCreateFile(filepath, SyncWritesFlag())
+}
+
+// SyncWritesFlag returns the open flag that makes each write reach stable
+// storage before it returns: os.O_SYNC, or none in test binaries, as Sync
+// does nothing there.
+func SyncWritesFlag() int {
+	if skipSync {
+		return 0
+	}
+	return os.O_SYNC
 }
 
 // OpenOrCreateFileWithoutSync opens or creates the named file for appending using OS buffering and sets permissions to 0600.
@@ -312,19 +323,57 @@ func CreateTempDAGFile(subDir, dagName string, yamlData []byte, extraDocs ...[]b
 // the destination contains the complete new contents after a process or host
 // crash, provided the underlying filesystem honors fsync.
 func WriteFileAtomic(filePath string, data []byte, perm os.FileMode) error {
+	return writeFileAtomic(filePath, data, perm, os.CreateTemp, true, nil)
+}
+
+// WriteFileAtomicChecked writes filePath as WriteFileAtomic does, or as
+// WriteFileAtomicExclusive does when exclusive is true, and calls check
+// once the new contents are written and synced, right before they become
+// visible. An error of check removes them and leaves filePath as it was.
+func WriteFileAtomicChecked(filePath string, data []byte, perm os.FileMode, exclusive bool, check func() error) error {
+	if exclusive {
+		return writeFileAtomicExclusive(filePath, data, perm, check)
+	}
+	return writeFileAtomic(filePath, data, perm, os.CreateTemp, true, check)
+}
+
+// CreateTempFunc creates a temporary file the way os.CreateTemp does.
+type CreateTempFunc func(dir, pattern string) (*os.File, error)
+
+// WriteFileAtomicNoDirSync replaces filePath with data like WriteFileAtomic,
+// but does not fsync the parent directory. The new contents are synced to
+// disk before the rename, so a reader never sees a partial file, but after a
+// host crash the old file may still be there. Use it for data that is
+// rewritten often and can be rebuilt, such as a heartbeat. createTemp creates
+// the temporary file in the destination directory; pass os.CreateTemp unless a
+// caller needs to wrap it.
+func WriteFileAtomicNoDirSync(filePath string, data []byte, perm os.FileMode, createTemp CreateTempFunc) error {
+	return writeFileAtomic(filePath, data, perm, createTemp, false, nil)
+}
+
+func writeFileAtomic(filePath string, data []byte, perm os.FileMode, createTemp CreateTempFunc, syncParentDir bool, check func() error) error {
 	dir := filepath.Dir(filePath)
 	base := filepath.Base(filePath)
 
-	tempPath, err := writeSyncedTempFile(dir, base, data, perm)
+	tempPath, err := writeSyncedTempFile(dir, base, data, perm, createTemp)
 	if err != nil {
 		return err
 	}
 
-	if err := ReplaceFile(tempPath, filePath); err != nil {
-		_ = os.Remove(tempPath)
+	// A retried rename checks again, so a check that fails while a sharing
+	// violation delays it stops the write.
+	attempt, rejected := checkedAttempt(check, func() error { return replaceFileOp(tempPath, filePath) })
+	if err := retryWindowsFileOp(attempt); err != nil {
+		_ = Remove(tempPath)
+		if *rejected != nil {
+			return *rejected
+		}
 		return fmt.Errorf("failed to rename %s to %s: %w", tempPath, filePath, err)
 	}
-	if err := syncDir(dir); err != nil {
+	if !syncParentDir {
+		return nil
+	}
+	if err := SyncDir(dir); err != nil {
 		return fmt.Errorf("failed to sync directory %s: %w", dir, err)
 	}
 	return nil
@@ -335,33 +384,86 @@ func ReplaceFileDurable(source, target string) error {
 	if err := ReplaceFile(source, target); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(target))
+	return SyncDir(filepath.Dir(target))
 }
 
 // SyncDir persists directory entry changes where the platform requires it.
 func SyncDir(path string) error {
+	if skipSync {
+		return nil
+	}
 	return syncDir(path)
 }
+
+// Sync commits the contents of f to stable storage. A pipe, terminal or
+// device such as /dev/null has nothing to persist, and syncing one fails, so
+// Sync syncs regular files only.
+func Sync(f *os.File) error {
+	if skipSync {
+		return nil
+	}
+	if info, err := f.Stat(); err == nil && !info.Mode().IsRegular() {
+		return nil
+	}
+	return f.Sync()
+}
+
+// skipSync turns syncs off in test binaries: a test cannot observe whether
+// data survived a crash, and the syncs took most of the time of the tests
+// that write state, the more so on Windows and macOS.
+var skipSync = testing.Testing()
 
 // WriteFileAtomicExclusive durably creates filePath without replacing an
 // existing file. It returns an error satisfying fs.ErrExist when the
 // destination already exists.
 func WriteFileAtomicExclusive(filePath string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicExclusive(filePath, data, perm, nil)
+}
+
+func writeFileAtomicExclusive(filePath string, data []byte, perm os.FileMode, check func() error) error {
 	dir := filepath.Dir(filePath)
 	base := filepath.Base(filePath)
 
-	tempPath, err := writeSyncedTempFile(dir, base, data, perm)
+	tempPath, err := writeSyncedTempFile(dir, base, data, perm, os.CreateTemp)
 	if err != nil {
 		return err
 	}
-	if err := installFileNoReplace(tempPath, filePath); err != nil {
-		_ = os.Remove(tempPath)
+	attempt, rejected := checkedAttempt(check, func() error { return installFileNoReplace(tempPath, filePath) })
+	if err := attempt(); err != nil {
+		_ = Remove(tempPath)
+		if *rejected != nil {
+			return *rejected
+		}
 		return fmt.Errorf("failed to install %s as %s: %w", tempPath, filePath, err)
 	}
-	if err := syncDir(dir); err != nil {
+	if err := SyncDir(dir); err != nil {
 		return fmt.Errorf("failed to sync directory %s: %w", dir, err)
 	}
 	return nil
+}
+
+// replaceFileOp is the rename of a staged file over its destination; tests
+// replace it to make an attempt fail.
+var replaceFileOp = replaceFile
+
+// errRejected ends the retries of an attempt whose check failed; its text
+// is no transient file error.
+var errRejected = errors.New("the write was rejected by its check")
+
+// checkedAttempt returns op preceded by check, when set, so each attempt of
+// a retried op runs with a fresh check. rejected holds check's error once
+// it fails, and the attempt then does not run op.
+func checkedAttempt(check, op func() error) (attempt func() error, rejected *error) {
+	rejected = new(error)
+	return func() error {
+		if check != nil {
+			if err := check(); err != nil {
+				*rejected = err
+				return errRejected
+			}
+		}
+		return op()
+	}, rejected
 }
 
 // RemoveFileDurable removes path and persists the directory entry change.
@@ -369,18 +471,25 @@ func RemoveFileDurable(path string) error {
 	if err := Remove(path); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(path))
+	return SyncDir(filepath.Dir(path))
 }
 
-func writeSyncedTempFile(dir, base string, data []byte, perm os.FileMode) (string, error) {
-	tempFile, err := os.CreateTemp(dir, base+".tmp.*")
+func writeSyncedTempFile(dir, base string, data []byte, perm os.FileMode, createTemp CreateTempFunc) (string, error) {
+	// Creating a file can hit a sharing violation while another process is
+	// removing or scanning the directory, so retry it like the other ops.
+	var tempFile *os.File
+	err := retryWindowsFileOp(func() error {
+		created, err := createTemp(dir, base+".tmp.*")
+		tempFile = created
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to create temp file in %s: %w", dir, err)
 	}
 	tempPath := tempFile.Name()
 	cleanup := func() {
 		_ = tempFile.Close()
-		_ = os.Remove(tempPath)
+		_ = Remove(tempPath)
 	}
 
 	if _, err := tempFile.Write(data); err != nil {
@@ -391,12 +500,12 @@ func writeSyncedTempFile(dir, base string, data []byte, perm os.FileMode) (strin
 		cleanup()
 		return "", fmt.Errorf("failed to set permissions on temp file %s: %w", tempPath, err)
 	}
-	if err := tempFile.Sync(); err != nil {
+	if err := Sync(tempFile); err != nil {
 		cleanup()
 		return "", fmt.Errorf("failed to sync temp file %s: %w", tempPath, err)
 	}
 	if err := tempFile.Close(); err != nil {
-		_ = os.Remove(tempPath)
+		_ = Remove(tempPath)
 		return "", fmt.Errorf("failed to close temp file %s: %w", tempPath, err)
 	}
 	return tempPath, nil

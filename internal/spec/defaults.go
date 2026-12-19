@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package spec
@@ -33,6 +33,11 @@ type defaults struct {
 func decodeDefaults(raw any) (*defaults, error) {
 	if raw == nil {
 		return nil, nil
+	}
+	if rawMap, ok := raw.(map[string]any); ok {
+		if err := rejectStepTrustKeys("defaults", rawMap, "defaults", "set it on each step"); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateDefaultMaxConcurrent(raw); err != nil {
 		return nil, err

@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package redis_test
@@ -51,10 +51,6 @@ func TestRedisExecutor_Registration(t *testing.T) {
 	exec, err := newRedisExecutor(ctx, step)
 	require.NoError(t, err)
 	require.NotNil(t, exec)
-
-	// Check it implements the expected interfaces
-	_, ok := exec.(executor.Executor)
-	assert.True(t, ok, "should implement Executor interface")
 }
 
 func TestRedisExecutor_SetStdout(t *testing.T) {

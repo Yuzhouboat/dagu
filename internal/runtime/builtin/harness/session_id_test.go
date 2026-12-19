@@ -9,10 +9,20 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dagucloud/dagu/v2/internal/agentcli"
 	"github.com/dagucloud/dagu/v2/internal/ir"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func sessionTestCLI(t *testing.T, name, binary string) *agentcli.CLI {
+	t.Helper()
+	registered, ok := agentcli.Lookup(name)
+	require.True(t, ok)
+	cli := *registered
+	cli.Harness.Binary = binary
+	return &cli
+}
 
 func TestClaudeSessionResult(t *testing.T) {
 	for _, unwrap := range []bool{true, false} {
@@ -45,7 +55,7 @@ func TestClaudeNativeInvocation(t *testing.T) {
 	}
 	bin := writeHarnessTestBinary(t, "claude", "#!/bin/sh\necho \"$*\" >&2\necho '{\"session_id\":\""+testSessionID+"\",\"result\":\"Done\"}'\n")
 	flags := map[string]any{}
-	cfg := providerConfig{name: "claude", provider: &providerDescriptor{name: "claude", binary: bin, promptMode: ir.HarnessPromptModeFlag, promptFlag: "-p"}, flags: flags}
+	cfg := providerConfig{name: "claude", cli: sessionTestCLI(t, "claude", bin), flags: flags}
 	var output, logs strings.Builder
 	e := &harnessExecutor{configs: []providerConfig{cfg}, prompt: "test", stdout: &output, stderr: &logs}
 	require.NoError(t, e.Run(context.Background()))
@@ -66,7 +76,7 @@ func TestSessionFallbackProvider(t *testing.T) {
 	fallback := writeHarnessTestBinary(t, "claude", "#!/bin/sh\necho '{\"session_id\":\""+fallbackID+"\",\"result\":\"Done\"}'\n")
 	e := &harnessExecutor{configs: []providerConfig{
 		{name: "codex", definition: &ir.HarnessDefinition{Binary: primary, PromptMode: ir.HarnessPromptModeArg}},
-		{name: "claude", provider: &providerDescriptor{name: "claude", binary: fallback, promptMode: ir.HarnessPromptModeFlag, promptFlag: "-p"}},
+		{name: "claude", cli: sessionTestCLI(t, "claude", fallback)},
 	}, stdout: &strings.Builder{}, stderr: &strings.Builder{}}
 	require.NoError(t, e.Run(context.Background()))
 	id, provider := e.GetSessionInfo()
@@ -85,7 +95,7 @@ func TestEphemeralSessions(t *testing.T) {
 			if provider == "claude" {
 				flag = "no_session_persistence"
 			}
-			e := &harnessExecutor{configs: []providerConfig{{name: provider, provider: &providerDescriptor{name: provider, binary: bin, promptMode: ir.HarnessPromptModeArg}, flags: map[string]any{flag: true}}}, stdout: &strings.Builder{}, stderr: &strings.Builder{}}
+			e := &harnessExecutor{configs: []providerConfig{{name: provider, cli: sessionTestCLI(t, provider, bin), flags: map[string]any{flag: true}}}, stdout: &strings.Builder{}, stderr: &strings.Builder{}}
 			require.NoError(t, e.Run(context.Background()))
 			id, actual := e.GetSessionInfo()
 			assert.Empty(t, id)
@@ -116,7 +126,7 @@ func TestClaudeFailedSession(t *testing.T) {
 		t.Skip("shell fixture")
 	}
 	bin := writeHarnessTestBinary(t, "claude", "#!/bin/sh\necho '{\"session_id\":\""+testSessionID+"\",\"result\":\"Account limit reached\",\"is_error\":true}'\nexit 1\n")
-	e := &harnessExecutor{configs: []providerConfig{{name: "claude", provider: &providerDescriptor{name: "claude", binary: bin, promptMode: ir.HarnessPromptModeArg}}}, stdout: &strings.Builder{}, stderr: &strings.Builder{}}
+	e := &harnessExecutor{configs: []providerConfig{{name: "claude", cli: sessionTestCLI(t, "claude", bin)}}, stdout: &strings.Builder{}, stderr: &strings.Builder{}}
 	err := e.Run(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Account limit reached")

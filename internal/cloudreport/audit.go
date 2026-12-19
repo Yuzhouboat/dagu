@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package cloudreport
@@ -317,12 +317,10 @@ func (s *AuditShipper) waitHold(ctx context.Context) bool {
 	if deadline, ok := ctx.Deadline(); wait <= 0 || ok && time.Now().Add(wait).After(deadline) {
 		return false
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-timer.C:
+	case <-s.after(wait):
 		s.heldUntil = time.Time{}
 		return true
 	}

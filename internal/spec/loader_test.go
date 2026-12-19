@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package spec_test
@@ -255,9 +255,29 @@ steps:
 		// Non-metadata fields from YAML should NOT be populated in metadata-only mode
 		assert.Empty(t, dag.LogDir, "LogDir should be empty in metadata-only mode")
 		assert.Nil(t, dag.MailOn, "MailOn should be nil in metadata-only mode")
+		// The scheduler reads the retention to remove the runs past it.
+		assert.Equal(t, 90, dag.HistRetentionDays)
 		// Defaults are still applied by InitializeDefaults (not from YAML)
-		assert.Equal(t, 30, dag.HistRetentionDays, "HistRetentionDays should be default (30), not YAML value (90)")
 		assert.Equal(t, 5*time.Second, dag.MaxCleanUpTime, "MaxCleanUpTime should be default (5s), not YAML value (60s)")
+	})
+	t.Run("MetadataOnlyRetentionOverBase", func(t *testing.T) {
+		t.Parallel()
+
+		base := createTempYAMLFile(t, "hist_retention_days: 30\n")
+		opts := []spec.LoadOption{spec.WithBaseConfig(base), spec.OnlyMetadata(), spec.WithoutEval(), spec.SkipSchemaValidation()}
+
+		inherited, err := spec.Load(context.Background(), createTempYAMLFile(t, "steps:\n  - run: \"true\"\n"), opts...)
+		require.NoError(t, err)
+		assert.Equal(t, 30, inherited.HistRetentionDays)
+
+		days, err := spec.Load(context.Background(), createTempYAMLFile(t, "hist_retention_days: 365\nsteps:\n  - run: \"true\"\n"), opts...)
+		require.NoError(t, err)
+		assert.Equal(t, 365, days.HistRetentionDays)
+
+		runs, err := spec.Load(context.Background(), createTempYAMLFile(t, "hist_retention_runs: 3\nsteps:\n  - run: \"true\"\n"), opts...)
+		require.NoError(t, err)
+		assert.Zero(t, runs.HistRetentionDays)
+		assert.Equal(t, 3, runs.HistRetentionRuns)
 	})
 	t.Run("MetadataOnlySkipsExecutionValidation", func(t *testing.T) {
 		t.Parallel()
@@ -1304,6 +1324,46 @@ steps:
 		assert.Nil(t, dag.SMTP.OAuth)
 		assert.Equal(t, "smtp.example.com", dag.SMTP.Host)
 		assert.Equal(t, "workspace", dag.SMTP.Username)
+	})
+
+	// A workspace base's smtp replaces a global smtp that names a
+	// connection whole, so its password never sits beside the connection.
+	t.Run("WithWorkspaceBaseConfigDir_ReplacesConnectionSMTPAtomically", func(t *testing.T) {
+		t.Parallel()
+
+		root := t.TempDir()
+		globalBase := filepath.Join(root, "base.yaml")
+		require.NoError(t, os.WriteFile(globalBase, []byte(`
+smtp:
+  host: smtp.global.example.com
+  username: base@example.com
+  connection: ops-mail
+`), 0600))
+
+		workspaceConfigDir := filepath.Join(root, "workspaces")
+		require.NoError(t, os.MkdirAll(filepath.Join(workspaceConfigDir, "ops"), 0750))
+		require.NoError(t, os.WriteFile(filepath.Join(workspaceConfigDir, "ops", "base.yaml"), []byte(`
+smtp:
+  host: smtp.example.com
+  port: 587
+  username: workspace
+  password: password
+`), 0600))
+
+		childDAG := createTempYAMLFile(t, `
+labels:
+  - workspace=ops
+steps:
+  - name: step1
+    run: "true"
+`)
+		dag, err := spec.Load(context.Background(), childDAG,
+			spec.WithBaseConfig(globalBase),
+			spec.WithWorkspaceBaseConfigDir(workspaceConfigDir),
+		)
+		require.NoError(t, err)
+		assert.Equal(t, &ir.SMTPConfig{Host: "smtp.example.com", Port: "587", Username: "workspace", Password: "password"}, dag.SMTP)
+		assert.Empty(t, dag.Connections)
 	})
 
 	t.Run("WithWorkspaceBaseConfigDir_IgnoresDefaultWorkspace", func(t *testing.T) {

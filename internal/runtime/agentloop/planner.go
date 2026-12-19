@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package agentloop
@@ -202,6 +202,14 @@ func (p *Planner) decision(call llmpkg.ToolCall) Decision {
 		decision.Kind = DecideInvalid
 		decision.Problem = fmt.Sprintf("no such action %q; available actions are %s",
 			call.Function.Name, strings.Join(p.catalog.ToolNames(), ", "))
+		return decision
+	}
+
+	// The model sets only the inputs that the tool offers. Another name could
+	// set a variable of the child run, such as PATH or LD_PRELOAD.
+	if name, ok := p.catalog.undeclaredArg(call.Function.Name, args); ok {
+		decision.Kind = DecideInvalid
+		decision.Problem = fmt.Sprintf("tool %q has no input %q", call.Function.Name, name)
 		return decision
 	}
 

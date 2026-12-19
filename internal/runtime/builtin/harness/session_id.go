@@ -43,11 +43,11 @@ func (e *harnessExecutor) reportSession(id, provider string) {
 
 // sessionStderr observes only the bounded CLI header, leaving log bytes intact.
 // It is called with e.mu held, but the callback runs after process startup.
-func (e *harnessExecutor) sessionStderr(cfg providerConfig) io.Writer {
+func (e *harnessExecutor) sessionStderr(cfg providerConfig, dst io.Writer) io.Writer {
 	if cfg.name != "codex" || fmt.Sprint(cfg.flags["ephemeral"]) == "true" {
-		return e.stderrWriter()
+		return dst
 	}
-	return &sessionIDWriter{out: e.stderrWriter(), report: func(id string) {
+	return &sessionIDWriter{out: dst, report: func(id string) {
 		e.reportSession(id, "codex")
 	}}
 }
