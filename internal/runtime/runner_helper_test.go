@@ -1,11 +1,13 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package runtime_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"syscall"
@@ -13,24 +15,106 @@ import (
 	"time"
 
 	"github.com/dagucloud/dagu/v2/internal/cmn/cmdutil"
+	"github.com/dagucloud/dagu/v2/internal/executor/registry"
 	"github.com/dagucloud/dagu/v2/internal/ir"
 	"github.com/dagucloud/dagu/v2/internal/runtime"
 	"github.com/dagucloud/dagu/v2/internal/runtime/builtin/chat"
+	runtimeexec "github.com/dagucloud/dagu/v2/internal/runtime/executor"
 	"github.com/dagucloud/dagu/v2/internal/test"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
+// Executor types of the in-process actions that successStep, failStep, and
+// waitStep run.
+const (
+	succeedExecutorType = "test-succeed"
+	failExecutorType    = "test-fail"
+)
+
+// inProcessExecutor finishes at once without starting a process. Like a
+// process start, it fails with its context's error once that context ends.
+type inProcessExecutor struct {
+	err error
+}
+
+func (inProcessExecutor) SetStdout(io.Writer) {}
+
+func (inProcessExecutor) SetStderr(io.Writer) {}
+
+func (inProcessExecutor) Kill(os.Signal) error { return nil }
+
+func (e inProcessExecutor) Run(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return e.err
+}
+
+func registerInProcessExecutor(executorType string, err error) {
+	runtimeexec.RegisterExecutor(executorType, func(context.Context, ir.Step) (runtimeexec.Executor, error) {
+		return inProcessExecutor{err: err}, nil
+	}, nil, registry.ExecutorCapabilities{})
+}
+
+// failAfterContextExecutor runs until its context ends, waits for linger,
+// and then fails with an error of its own, as a process killed by its
+// context reports its exit.
+type failAfterContextExecutor struct {
+	linger time.Duration
+}
+
+func (failAfterContextExecutor) SetStdout(io.Writer) {}
+
+func (failAfterContextExecutor) SetStderr(io.Writer) {}
+
+func (failAfterContextExecutor) Kill(os.Signal) error { return nil }
+
+func (e failAfterContextExecutor) Run(ctx context.Context) error {
+	<-ctx.Done()
+	time.Sleep(e.linger)
+	return errors.New("signal: killed")
+}
+
+// registerFailAfterContextExecutor registers a failAfterContextExecutor
+// for one test and returns its type.
+func registerFailAfterContextExecutor(t *testing.T, linger time.Duration) string {
+	t.Helper()
+	executorType := "test-fail-after-context-" + t.Name()
+	runtimeexec.RegisterExecutor(executorType, func(context.Context, ir.Step) (runtimeexec.Executor, error) {
+		return failAfterContextExecutor{linger: linger}, nil
+	}, nil, registry.ExecutorCapabilities{})
+	t.Cleanup(func() { runtimeexec.UnregisterExecutor(executorType) })
+	return executorType
+}
+
+// runWithDeadline runs plan, with the given DAG preconditions, on a context
+// with the given deadline, as an agent gives the runner the deadline of its
+// run, and returns the run's context and error.
+func runWithDeadline(t *testing.T, r testHelper, plan planHelper, deadline time.Duration, conditions ...*ir.Condition) (context.Context, error) {
+	t.Helper()
+	deadlineCtx, cancel := context.WithTimeout(plan.Context, deadline)
+	t.Cleanup(cancel)
+	plan.Context = deadlineCtx
+	ctx := dagPreconditionContext(r, plan, conditions...)
+	return ctx, r.runner.Run(ctx, plan.Plan, nil)
+}
+
+// successStep and failStep return steps whose actions succeed, or fail with
+// exit code 1, without starting a process. A test of what a process does
+// builds its step with withCommand or withScript.
 func successStep(name string, depends ...string) ir.Step {
-	return newStep(name, withDepends(depends...), withCommand("exit 0"))
+	return newStep(name, withDepends(depends...), withExecutorType(succeedExecutorType))
 }
 
 func failStep(name string, depends ...string) ir.Step {
-	return newStep(name, withDepends(depends...), withCommand("exit 1"))
+	return newStep(name, withDepends(depends...), withExecutorType(failExecutorType))
 }
 
+// waitStep returns a step that succeeds in process and then waits for
+// approval.
 func waitStep(name string, depends ...string) ir.Step {
-	return newStep(name, withDepends(depends...), withCommand("exit 0"), withApproval(&ir.ApprovalConfig{}))
+	return newStep(name, withDepends(depends...), withExecutorType(succeedExecutorType), withApproval(&ir.ApprovalConfig{}))
 }
 
 type stepOption func(*ir.Step)
@@ -384,6 +468,8 @@ type planHelper struct {
 	steps []ir.Step
 	// localDAGs are the local DAGs of the DAG the run context carries.
 	localDAGs map[string]*ir.DAG
+	// handlerOn are the handlers of the DAG the run context carries.
+	handlerOn ir.HandlerOn
 	// contextOpts are applied to the run context.
 	contextOpts []runtime.ContextOption
 }
@@ -391,7 +477,7 @@ type planHelper struct {
 func (ph planHelper) assertRun(t *testing.T, expectedStatus ir.Status) runResult {
 	t.Helper()
 
-	dag := &ir.DAG{Name: "test_dag", WorkingDir: ph.workDir, Steps: ph.steps, LocalDAGs: ph.localDAGs}
+	dag := &ir.DAG{Name: "test_dag", WorkingDir: ph.workDir, Steps: ph.steps, LocalDAGs: ph.localDAGs, HandlerOn: ph.handlerOn}
 	logFilename := fmt.Sprintf("%s_%s.log", dag.Name, ph.cfg.DAGRunID)
 	logFilePath := path.Join(ph.cfg.LogDir, logFilename)
 
@@ -640,4 +726,6 @@ func drainProgress(ch chan runtime.ProgressUpdate) <-chan []*runtime.Node {
 
 func init() {
 	chat.RegisterMockExecutors()
+	registerInProcessExecutor(succeedExecutorType, nil)
+	registerInProcessExecutor(failExecutorType, errors.New("exit status 1"))
 }

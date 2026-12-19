@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package coordinator
@@ -104,6 +104,8 @@ func TestRemovedWorkerCheckAnswer(t *testing.T) {
 // certificate ID, invite, and key, from the worker's CA, for client
 // authentication only, and expiring no earlier (Spec 108 §Renewal).
 func TestCheckRenewal(t *testing.T) {
+	t.Parallel()
+
 	ca := newTestCA(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

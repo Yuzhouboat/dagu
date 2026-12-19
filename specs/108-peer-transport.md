@@ -72,6 +72,7 @@ This spec defines:
 - `dagu worker --check` and `dagu worker invite`
 - the REST endpoints for invites, removal, and join readiness
 - the contracts of the **Add worker** dialog and the Workers page
+- the MCP action behind **Add worker**
 - failure messages, and the values that never appear in output
 - behavior across Dagu versions
 
@@ -81,17 +82,12 @@ This spec does not define:
   and `peer.skip_tls_verify`, which stays as it is
 - the peer token itself and `coordinator.require_token`, which stay as they
   are, except that an unrevoked worker certificate counts as the peer token
-- worker pools and agent workers. [Spec 092](092-agent-workers.md) defines
-  them; an agent worker still needs its own certificate files, not an
-  invite.
 - Web UI and API HTTPS, and the HTTP health endpoints
 - reaching a coordinator behind NAT
 - the default listen address of the coordinator
 - binding a certificate to its worker ID, narrowing what a worker
   certificate may call, and replacing the CA (RFC 029 open questions 2 to 4)
 - the Helm chart's values, and Dagu Cloud's console
-- the name of the MCP tool and action behind **Add worker**, which the part
-  that adds it sets in the MCP reference and in this spec
 
 ## Goal
 
@@ -105,14 +101,12 @@ wrong and what to do.
 
 | ID | State | Decision |
 | --- | --- | --- |
-| G1 | Open | RFC 029 open question 1: whether v3.0 defaults `coordinator.require_tls` to `true`, whether a TLS file selects TLS without `peer.insecure: false`, and whether the h2c fallback goes. Until G1 closes, every rule of this spec applies to v3.0 as written. |
+| G1 | Closed 2026-12-01 | RFC 029 open question 1: `coordinator.require_tls` stays `false` by default in v3.0. From v3.0, a TLS file selects TLS without `peer.insecure: false`, and no client falls back to h2c when TLS fails on the network path. Before v3.0, a client that sets `peer.ca_cert_file` falls back like other clients. Every rule of this spec applies as written until v3.0 changes those two. |
 
 ## Related Specs
 
 - [RFC 029: Built-in Peer TLS and Worker Invites](../rfcs/029-built-in-peer-tls.md)
   gives the design and its reasons.
-- [Spec 092: Agent Workers](092-agent-workers.md) requires certificate files
-  for agent workers.
 
 ## Terms
 
@@ -690,11 +684,14 @@ retry as a new certificate.
 
 - A call about a run acts for the run only with the worker certificate
   that accepted it: a status report, a run heartbeat, a log or artifact
-  stream, and a request for a secret, connection token, node, or runtime
-  profile. A call with another worker certificate that names the run's
+  stream, a request for a secret, connection token, node, or runtime
+  profile, and a read of DAG state, a DAG definition, or a run status that
+  names the attempt it acts for. A call with another worker certificate that names the run's
   worker is refused: a request with `PermissionDenied`, the others as for a
   superseded attempt. A call on the peer token acts for any run, as before
-  this spec, since every worker on it shares one credential.
+  this spec, since every worker on it shares one credential. A connection
+  token request is the exception: on the peer token it acts only for the
+  attempt whose claim token it carries (Spec 107 §Workers).
 - A lease written again names the certificate that accepted the run: the
   one that reported the status it is written from, or else the one the
   run's status records. A lease that the stale-run check writes again for
@@ -1083,6 +1080,11 @@ as the REST API always does:
   them. A record that a coordinator predating this spec wrote has neither,
   and the worker has no `connection`.
 - A worker whose heartbeat reports an environment also has `environment`.
+- When no coordinator lists the workers, `GET /api/v1/workers` answers
+  `200` with `errors` and `errorReason`, one of the `details.reason` names
+  of the [REST API](#rest-api): `no_coordinator` when none is configured,
+  registered, or reachable, or the reason of the coordinator's refusal. A
+  list that some coordinators answered has no `errorReason`.
 - The Dagu Cloud report adds `connection` to each entry of
   `health.workers[]`, and `plaintext_reason` to a `plaintext` one, with the
   values above. It lists them on the plans that get the worker list today.
@@ -1203,7 +1205,13 @@ dagu worker invite --address <host:port> [--reusable] [--expires <duration>]
   data directory, as listed once when it starts. The create reaches only
   coordinators whose join readiness it read. A `worker.coordinators` that
   is set but holds no valid `host:port` fails the command; the service
-  registry is not used in its place.
+  registry is not used in its place. A service registry that lists no
+  coordinator fails the command with an error that names the registry's
+  folder and says to run the command as the coordinator's user with its
+  `DAGU_HOME`, or to set `worker.coordinators` and the coordinators'
+  `peer.token`. The desktop CLI, which reads discovery records instead
+  ([Spec 110](110-desktop-mode.md)), says that Dagu Desktop is not
+  running or its coordinator is off.
 - `--expires` is a positive Go duration of at most `2562047h47m16s`. An
   empty value fails like any other that is not a duration.
 - It first reads join readiness. While a coordinator is not ready, it
@@ -1303,6 +1311,11 @@ dagu worker invite --address <host:port> [--reusable] [--expires <duration>]
   of [Messages](#messages).
 - A coordinator that does not answer within the dial timeout gets that
   message, not a transport error.
+- A worker with projects on fails a coordinator that answers its call
+  without projects, as one older than the worker does, with the reason the
+  worker logs when it takes no task from it. The call's answer says whether
+  the coordinator serves projects; a worker that does not read it checks
+  as before.
 - It never enrolls, never consumes an invite, registers no worker, takes no
   task, and opens or ends no h2c window. Over h2c, the coordinator lists the
   host among its [h2c callers](#h2c-callers), as for any call that is not a
@@ -1573,6 +1586,11 @@ The Workers page is the list of workers on System status.
   | `tls failed on the network path` | `Plaintext · TLS failed on the network path` | `Let its network path pass TLS` |
   | `older version` | `Plaintext · older version` | `Upgrade it to use TLS` |
 
+  A worker with `no TLS source` shows the change
+  `Restart it with an invite to use TLS` instead, since only a worker takes
+  an invite. For an admin on the local node, that change opens
+  **Add worker**.
+
   `Plaintext` links to the transport security documentation. It is a
   neutral line with no alert. A worker without `connection` shows
   `Connection not reported`.
@@ -1593,7 +1611,9 @@ The Workers page is the list of workers on System status.
   A locked dialog sends nothing and stays locked.
 - A failed read of the workers list, or a list answer that carries
   coordinator errors, shows the page's own words in the list and raises
-  no page notice. The confirmation drops the warning about
+  no page notice. A list answer with `errorReason` names that reason's
+  cause and change, and the list's counts are left out until a read
+  without errors. The confirmation drops the warning about
   a reusable invite once it expires, on the same clock as the invites list.
 - After a refused request, the confirmation and **Stop runs now** take
   no second one: they say to close and confirm again from the list. Enter
@@ -1672,17 +1692,59 @@ The Workers page is the list of workers on System status.
   succeeds with its empty 204. A 404 of the list says the selected server
   does not offer worker invites.
 - System status lists the [h2c callers](#h2c-callers) under each
-  coordinator, with host, the line and change above, and the time of the
-  last call. It uses its existing fetch of
+  coordinator, with host, the line and change of the table above, and the
+  time of the last call. It uses its existing fetch of
   `GET /api/v1/services/coordinator`.
 
 #### MCP Action
 
-- An admin-only server MCP action returns join readiness, and creates an
-  invite when the coordinator is ready, with the same body as
-  `POST /api/v1/workers/invites`.
+- `dagu_execute` with `action: add_worker`, admin only, returns join
+  readiness, and creates an invite when every coordinator is ready, with
+  the fields of the `POST /api/v1/workers/invites` body: `address`,
+  `reusable`, and `expiresIn`. `labels` go into the commands.
+- Without `address`, it creates no invite, as the dialog shows step 3 only
+  after step 2.
+- It checks that the caller is an admin, then its input, then asks the
+  coordinators. It refuses a `dagu_execute` field it does not take, such
+  as `name`, an `address` and `labels` as step 2 and step 3 do, an
+  `address` or label that holds invite text, and an `expiresIn` that
+  `POST /api/v1/workers/invites` would refuse, with `invalid_tool_input`,
+  before asking any coordinator. A refusal does not repeat the text it
+  refuses, and an unknown field whose name holds invite text is refused
+  without its name.
+- `coordinators` holds, for each coordinator, `ready`, its report or
+  `error` and `errorReason` as join readiness gives them, the `changes` of
+  step 1 while it is not ready, and the `notes` that step 1 keeps even when
+  ready. `addressOptions` holds `initial`, the value step 2 starts with, and
+  `suggestions`, the addresses step 2 suggests, each one that step 2
+  accepts.
+- While a coordinator is not ready, or does not report, it creates no
+  invite.
+- The result that creates the invite holds `inviteId`, `invite`, `kind`,
+  `expiresAt` when the invite expires, and `commands`: `linux`, `docker`,
+  and, for a reusable invite only, `kubernetes`, as step 3's tabs give
+  them. On a server with no published image, `commands` holds only
+  `linux`, and `imageUnavailable` says why.
 - Only the result that creates the invite contains it. Each call is in the
-  audit log.
+  audit log, including one refused for its `address`, `labels`, or
+  `expiresIn`, and the entry of the call that creates an invite has its
+  ID. The entries record no string the caller sent. A call that is not
+  valid tool input, such as an unknown field or a value of the wrong type,
+  is refused before it is audited, as for every `dagu_execute` action.
+- It is for local MCP callers only: a signed-in admin or an admin API key
+  on the server's MCP endpoint. It follows the access rule of the worker
+  REST API, so with `auth.mode: none` any local MCP caller may use it. A
+  call that Dagu Cloud carries over the relay runs below admin, as
+  [RFC 002](../rfcs/002-dagu-cloud-connector.md) keeps every relay call,
+  so it gets `unauthorized`, is audited, and creates no invite. Dagu Cloud
+  creates no worker invite.
+- A non-admin gets `unauthorized`. No coordinator running or reachable, or
+  a coordinator that refuses the server, gives `resource_unavailable` with
+  the message of [REST API](#rest-api). Only coordinators of an earlier
+  release give `conflict`. An error that the REST API gives a reason
+  carries it as `reason`. A create refused for `own_certificates` or
+  `ca_unavailable` gives `conflict` with the message step 1 shows for that
+  reason, not the coordinator's.
 
 ### Secrets in Output
 

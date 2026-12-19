@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package runtime
@@ -37,7 +37,6 @@ import (
 	"github.com/dagucloud/dagu/v2/internal/executor/registry"
 	"github.com/dagucloud/dagu/v2/internal/ir"
 	"github.com/dagucloud/dagu/v2/internal/runtime/executor"
-	"github.com/dagucloud/dagu/v2/internal/runtime/untrusted"
 	dagutools "github.com/dagucloud/dagu/v2/internal/tools"
 	"github.com/goccy/go-yaml"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -63,6 +62,9 @@ type Node struct {
 	bypassPreconditions bool
 	// preconditionCancel interrupts the running precondition check.
 	preconditionCancel context.CancelFunc
+	// cmdReturned reports that the command of the latest attempt returned.
+	// Guarded by mu.
+	cmdReturned bool
 
 	outputSchemaOnce sync.Once
 	outputSchema     *jsonschema.Resolved
@@ -70,6 +72,13 @@ type Node struct {
 
 	// handler is the lifecycle handler the node runs, or empty for a step.
 	handler ir.HandlerType
+
+	// repeatCheck is the failed check the next execution follows, set by an
+	// until repeat policy. Guarded by mu.
+	repeatCheck *executor.RepeatCheck
+	// readsRepeatCheck reports whether the executor of the latest execution
+	// reads a failed check, so that only such a step keeps the check's output.
+	readsRepeatCheck atomic.Bool
 }
 
 func NewNode(step ir.Step, state NodeState) *Node {
@@ -80,6 +89,12 @@ func NodeWithData(data NodeData) *Node { return &Node{Data: newSafeData(data)} }
 
 func (n *Node) NodeData() NodeData {
 	return n.Data.Data()
+}
+
+// recordChatMessages stores the step's transcript, which the run persists and
+// shows, masked as any output of the step is.
+func (n *Node) recordChatMessages(msgs []ir.LLMMessage) {
+	n.SetChatMessages(n.outputs.maskChatMessages(msgs))
 }
 
 // OutputVariablesMap returns output variables as key->value map.
@@ -263,6 +278,12 @@ func (n *Node) clearExecCancel() {
 	n.execCancel = nil
 }
 
+func (n *Node) markCmdReturned() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.cmdReturned = true
+}
+
 func (n *Node) isExecuting() bool {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -311,6 +332,7 @@ func (n *Node) stopOutputFlusher(ctrl *flusherControl) {
 func (n *Node) runCommand(ctx context.Context, cmd executor.Executor, stepTimeout time.Duration) (int, error) {
 	startTime := time.Now()
 	err := cmd.Run(ctx)
+	n.markCmdReturned()
 
 	if err != nil {
 		elapsed := time.Since(startTime)
@@ -319,8 +341,8 @@ func (n *Node) runCommand(ctx context.Context, cmd executor.Executor, stepTimeou
 		// Check if this is a timeout error
 		if stepTimeout > 0 && (errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded || elapsed >= stepTimeout) {
 			exitCode, timeoutErr := n.handleTimeout(ctx, step, stepTimeout, elapsed)
-			if errors.Is(err, untrusted.ErrRunAborted) {
-				// The run still stops.
+			if executor.IsUnsettled(err) {
+				// Keep the unsettled marker when the step also timed out.
 				timeoutErr = errors.Join(timeoutErr, err)
 				n.SetError(timeoutErr)
 			}
@@ -361,6 +383,18 @@ func (n *Node) handleCommandError(cmd executor.Executor, err error) (int, error)
 
 	// Default error exit code
 	return 1, err
+}
+
+// SetError records err as the step's error, with the step's connection
+// tokens masked in its text.
+func (n *Node) SetError(err error) {
+	n.Data.SetError(n.outputs.maskError(err))
+}
+
+// MarkError records err as the step's error and marks the step failed, with
+// the step's connection tokens masked in the error's text.
+func (n *Node) MarkError(err error) {
+	n.Data.MarkError(n.outputs.maskError(err))
 }
 
 // captureOutput captures and stores the command output to a variable if configured.
@@ -715,11 +749,11 @@ func (n *Node) readStructuredOutputSource(ctx context.Context, key string, entry
 		}
 		path = filepath.Clean(path)
 
-		data, err := readStructuredOutputFile(ctx, path, maxOutputSize(ctx))
+		data, err := readStructuredOutputFile(path, maxOutputSize(ctx))
 		if err != nil {
 			return "", fmt.Errorf("%s: failed to read file %q: %w", key, path, err)
 		}
-		return data, nil
+		return n.outputs.maskCaptured(data), nil
 	default:
 		return "", fmt.Errorf("%s: unsupported output source %q", key, entry.From)
 	}
@@ -771,8 +805,9 @@ func decodeStructuredOutputValue(ctx context.Context, key, raw, selectPath, deco
 	return selected, nil
 }
 
-func readStructuredOutputFile(ctx context.Context, path string, limit int64) (string, error) {
-	file, err := OpenStepFile(ctx, path, os.O_RDONLY, 0)
+func readStructuredOutputFile(path string, limit int64) (string, error) {
+	// #nosec G304 -- file source paths come from the loaded workflow spec and are intentionally user-configurable.
+	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
@@ -879,6 +914,8 @@ func (n *Node) setupExecutor(ctx context.Context, override ExecutorOverride) (co
 
 	// A new attempt decides again.
 	n.continueOnDecision = nil
+	// Its command has not run yet, so a forced stop stops it.
+	n.cmdReturned = false
 
 	// Reset the state
 	n.ResetError()
@@ -1003,10 +1040,19 @@ func (n *Node) setupExecutor(ctx context.Context, override ExecutorOverride) (co
 	return ctx, cmd, nil
 }
 
+// errAgentRunReplaced refuses an executor that override supplies in place of
+// an agent.run step: the replacement would not start the agent's CLI through
+// the rules of the agent step (Spec 103). The step fails as its action would,
+// with exit code 1.
+var errAgentRunReplaced = errors.New("a mock cannot run in place of an agent.run step")
+
 // newExecutor builds the step's executor, unless override supplies one in
 // place of the step's action. It reports whether override supplied it.
 func newExecutor(ctx context.Context, override ExecutorOverride, step ir.Step) (executor.Executor, bool, error) {
 	if cmd, ok := replacementExecutor(ctx, override, step); ok {
+		if step.AgentRun != nil {
+			return nil, true, fmt.Errorf("agent.run step %q: %w", step.Name, errAgentRunReplaced)
+		}
 		return cmd, true, nil
 	}
 	cmd, err := executor.NewExecutor(ctx, step)
@@ -1051,10 +1097,7 @@ func (n *Node) setupStepOutputFile(ctx context.Context) (context.Context, error)
 	}
 
 	env := GetEnv(ctx)
-	// The process of an isolated untrusted step writes a file of the restricted
-	// user, which Dagu copies to path at the end of the step (Spec 103).
-	processPath := untrusted.FromContext(ctx).OutputFile(path)
-	env.Scope = env.Scope.WithEntry(runenv.EnvKeyDAGUOutputFile, processPath, cmnvalue.EnvSourceStepEnv)
+	env.Scope = env.Scope.WithEntry(runenv.EnvKeyDAGUOutputFile, path, cmnvalue.EnvSourceStepEnv)
 	return WithEnv(ctx, env), nil
 }
 
@@ -1195,6 +1238,21 @@ func (n *Node) evaluateCommandArgs(ctx context.Context) error {
 }
 
 func resolveStepCommandArgs(ctx context.Context, step ir.Step) (ir.Step, error) {
+	if len(step.HarnessPromptFiles) > 0 {
+		if step.ExecutorConfig.Type != "harness" || len(step.Commands) > 0 {
+			return ir.Step{}, fmt.Errorf("with.prompt_files requires a harness step without an inline prompt")
+		}
+		prompt, err := loadHarnessPromptFiles(ctx, step.HarnessPromptFiles)
+		if err != nil {
+			return ir.Step{}, err
+		}
+		field := cmnvalue.ShellCommandField("with.prompt_files", registry.CommandResolution(ctx, step))
+		if err := validateHarnessPromptDependencies(ctx, GetEnv(ctx), field, prompt); err != nil {
+			return ir.Step{}, err
+		}
+		step.Commands = []ir.CommandEntry{{CmdWithArgs: prompt}}
+		step.HarnessPromptFiles = nil
+	}
 	// Explicit jq arguments keep filter source literal; config values resolve separately.
 	if _, hasArgs := step.ExecutorConfig.Config["args"]; step.ExecutorConfig.Type == "jq" && hasArgs {
 		return step, nil
@@ -1290,6 +1348,13 @@ func (n *Node) Stop(ctx context.Context, intent cmdutil.TerminationIntent, allow
 	status := n.Status()
 	// Cleanup receives forced termination only after its graceful stop.
 	if status != ir.NodeRunning && (status != ir.NodeAborted || n.execCancel == nil || !intent.IsForce()) {
+		n.mu.Unlock()
+		return
+	}
+	// A forced stop after the command returned has nothing left to stop, so
+	// the runner gives the node the outcome of the attempt. The forced stop
+	// also ends the context that a next attempt would start under.
+	if intent.IsForce() && n.cmd != nil && n.cmdReturned {
 		n.mu.Unlock()
 		return
 	}
@@ -1400,10 +1465,12 @@ func (n *Node) Prepare(ctx context.Context, logDir string, dagRunID string) erro
 // ResetForRerun returns the node to its declared definition so it can execute
 // again. It clears the command-evaluation cache along with the run state, since
 // arguments holding runtime references must be resolved against current values
-// rather than those captured on the first attempt.
+// rather than those captured on the first attempt. A failed repeat check of the
+// previous run is dropped too.
 func (n *Node) ResetForRerun(step ir.Step) {
 	n.ClearState(step)
 	n.cmdEvaluated.Store(false)
+	n.setRepeatCheck(nil)
 }
 
 // resetForAttempt restores the declared step so that the next execution
@@ -1983,18 +2050,7 @@ func (node *Node) evalPreconditions(ctx context.Context, scripted *bool) error {
 	env := GetEnv(ctx)
 	shell := env.Shell(ctx)
 	checkCtx, stopCheck := node.watchPreconditionStop(ctx)
-	leaveGate, err := enterTrustedGate(checkCtx, node)
-	if err != nil {
-		if checkCtx.Err() != nil {
-			// A stop or a timeout that ends the wait for the gate interrupts
-			// the check, as it interrupts a running one.
-			err = fmt.Errorf("%w: %w", errConditionInterrupted, err)
-		}
-		stopCheck()
-		return err
-	}
 	results, err := evaluateConditions(checkCtx, shell, conditions, scripted)
-	leaveGate()
 	stopCheck()
 	node.SetPreconditionResults(results)
 	if err != nil {

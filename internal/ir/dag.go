@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package ir
@@ -18,6 +18,7 @@ import (
 
 	"github.com/dagucloud/dagu/v2/internal/cmn/fileutil"
 	"github.com/dagucloud/dagu/v2/internal/cmn/mailer/oauthconfig"
+	cmnvalue "github.com/dagucloud/dagu/v2/internal/cmn/value"
 	secretref "github.com/dagucloud/dagu/v2/internal/secret/ref"
 	"github.com/robfig/cron/v3"
 )
@@ -299,9 +300,29 @@ type DAG struct {
 	// credentials from, each named by field path. They resolve at run start
 	// and never become environment variables.
 	CredentialRefs []secretref.Ref `json:"credentialRefs,omitempty"`
-	// Connections lists the connections that the DAG's steps name, each
-	// once. A run checks each before its first step.
+	// SecretStepScope is true when a step has the key secrets.
+	// A step then gets only the secrets that its list names (Spec 103).
+	SecretStepScope bool `json:"secretStepScope,omitempty"`
+	// RunStartSecrets names the secrets that a DAG-level field that only Dagu
+	// reads refers to, such as the SSH login or smtp, and the model key of an
+	// agent DAG. In a DAG with step scope they resolve when the run starts,
+	// also on a worker (Spec 103).
+	RunStartSecrets []string `json:"runStartSecrets,omitempty"`
+	// Connections lists the connections that the DAG's steps and mail
+	// accounts name, each once. A run checks each before its first step,
+	// except those marked CheckAtUse.
 	Connections []ConnectionRef `json:"connections,omitempty"`
+	// MCPConnections lists the connections that steps name in mcp_servers
+	// and that Connections does not check before the first step, each once
+	// with the consumer mcp_servers. A run checks each before its first
+	// step. One that Connections lacks serves the MCP gateway alone, so no
+	// token request answers it (Spec 107 "Workers").
+	MCPConnections []ConnectionRef `json:"mcpConnections,omitempty"`
+	// InheritedConnections lists llm.connection, each with the CLIs of the
+	// harness.run attempts that name no connection and so can take it,
+	// which they do only under ai.require_connections (Spec 093 "Keys").
+	// Admission and the model relay accept it; no token request does.
+	InheritedConnections []ConnectionRef `json:"inheritedConnections,omitempty"`
 	// Tools declares external CLI tools that must be installed before the DAG runs.
 	Tools *ToolConfig `json:"tools,omitempty"`
 }
@@ -309,7 +330,7 @@ type DAG struct {
 // DeclaresConnections reports whether d or one of its local DAGs declares
 // a connection.
 func (d *DAG) DeclaresConnections() bool {
-	if len(d.Connections) > 0 {
+	if len(d.Connections) > 0 || len(d.MCPConnections) > 0 {
 		return true
 	}
 	for _, child := range d.LocalDAGs {
@@ -323,9 +344,18 @@ func (d *DAG) DeclaresConnections() bool {
 // ConnectionRef is a connection that a DAG names.
 type ConnectionRef struct {
 	Name string `json:"name"`
+	// Consumers are the consumers that name the connection, each once,
+	// such as http.request or a model step.
+	Consumers []string `json:"consumers,omitempty"`
 	// Servers are the services that steps call through the connection as
 	// MCP servers, each once.
 	Servers []string `json:"servers,omitempty"`
+	// Origins are the scheme and host of each literal URL that
+	// http.request steps send the connection's token to, each once.
+	Origins []string `json:"origins,omitempty"`
+	// CheckAtUse reports that only mail accounts name the connection, so a
+	// run checks it when a step uses an account, not before its first step.
+	CheckAtUse bool `json:"checkAtUse,omitempty"`
 }
 
 // EnvSpan is the half-open range [Start, End) of DAG.Env indexes.
@@ -847,16 +877,29 @@ func appendHolidays(dst, holidays []Holiday) []Holiday {
 	return dst
 }
 
+// HistRetention returns the retention of a DAG that declares days and runs.
+// A DAG that declares neither keeps the default: a number of runs when it is
+// a service DAG, which adds a run at each restart, and days otherwise.
+func HistRetention(days, runs int, service bool) (int, int) {
+	const (
+		defaultHistRetentionDays           = 30
+		defaultServiceDAGHistRetentionRuns = 100
+	)
+	if days != 0 || runs != 0 {
+		return days, runs
+	}
+	if service {
+		return 0, defaultServiceDAGHistRetentionRuns
+	}
+	return defaultHistRetentionDays, 0
+}
+
 // initializeDefaults sets the default values for the DAG.
 func (d *DAG) initializeDefaults() {
 	const (
-		defaultHistRetentionDays = 30
 		defaultSlotRetentionDays = 730
-		// A service DAG adds a run at each restart, so it keeps a number of
-		// runs rather than days of them.
-		defaultServiceDAGHistRetentionRuns = 100
-		defaultMaxCleanUpTime              = 5 * time.Second
-		defaultMaxActiveRuns               = 1
+		defaultMaxCleanUpTime    = 5 * time.Second
+		defaultMaxActiveRuns     = 1
 	)
 
 	if d.Type == "" {
@@ -865,13 +908,7 @@ func (d *DAG) initializeDefaults() {
 	if d.LogOutput == "" {
 		d.LogOutput = LogOutputSeparate
 	}
-	if d.HistRetentionDays == 0 && d.HistRetentionRuns == 0 {
-		if d.RestartPolicy.Enabled() {
-			d.HistRetentionRuns = defaultServiceDAGHistRetentionRuns
-		} else {
-			d.HistRetentionDays = defaultHistRetentionDays
-		}
-	}
+	d.HistRetentionDays, d.HistRetentionRuns = HistRetention(d.HistRetentionDays, d.HistRetentionRuns, d.RestartPolicy.Enabled())
 	if d.SlotRetentionDays == 0 {
 		d.SlotRetentionDays = defaultSlotRetentionDays
 	}
@@ -997,6 +1034,13 @@ func (d *DAG) ProcGroup() string {
 		return d.Queue
 	}
 	return d.Name
+}
+
+// QueuePerRun reports whether the queue still reads values, as the queue of a
+// definition loaded without them does. Each run then resolves its own queue,
+// and ProcGroup names none of them.
+func (d *DAG) QueuePerRun() bool {
+	return cmnvalue.HasAnyReference(d.Queue)
 }
 
 // SuspendFlagName returns the filename stem used by the file-based suspend
@@ -1311,6 +1355,9 @@ type SMTPConfig struct {
 	Username string              `json:"username,omitempty"`
 	Password string              `json:"password,omitempty"`
 	OAuth    *oauthconfig.Config `json:"oauth,omitempty"`
+	// Connection names the connection whose token signs in in place of
+	// Password or OAuth.
+	Connection string `json:"connection,omitempty"`
 }
 
 // MailConfig contains the mail configuration.

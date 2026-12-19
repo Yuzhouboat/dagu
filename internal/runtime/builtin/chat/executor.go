@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package chat provides an executor for chat (LLM-based session) steps.
@@ -28,6 +28,7 @@ import (
 	_ "github.com/dagucloud/dagu/v2/internal/llm/allproviders"
 	"github.com/dagucloud/dagu/v2/internal/runtime"
 	"github.com/dagucloud/dagu/v2/internal/runtime/builtin/internal/agentstep"
+	"github.com/dagucloud/dagu/v2/internal/runtime/builtin/internal/agenttools"
 	"github.com/dagucloud/dagu/v2/internal/runtime/executor"
 )
 
@@ -36,6 +37,7 @@ var _ executor.ChatMessageHandler = (*Executor)(nil)
 var _ executor.PushBackAware = (*Executor)(nil)
 var _ executor.SubRunProvider = (*Executor)(nil)
 var _ executor.ToolDefinitionProvider = (*Executor)(nil)
+var _ executor.SkillDefinitionProvider = (*Executor)(nil)
 
 // providerFactory builds a provider for one resolved model configuration.
 type providerFactory func(ctx context.Context, cfg *ir.LLMConfig) (llmpkg.Provider, error)
@@ -90,18 +92,39 @@ type Executor struct {
 	filesChars int
 
 	// Tool calling support
-	toolRegistry *ToolRegistry
-	toolExecutor *ToolExecutor
+	toolRegistry *agenttools.ToolRegistry
+	toolExecutor *agenttools.ToolExecutor
 
 	// Collected sub-runs from tool executions for UI drill-down
 	collectedSubRuns []ir.SubDAGRun
 
 	// Tool definitions that were available to the LLM (for UI visibility)
 	savedToolDefinitions []ir.ToolDefinition
+	// savedSkillDefinitions is the skill record of the step.
+	savedSkillDefinitions []ir.SkillDefinition
 
 	// answer is the output_schema the model answers through the respond
 	// tool, when the step declares one.
 	answer *answerSchema
+
+	// retry replaces llmpkg.DefaultLogicalRetryConfig when its MaxAttempts
+	// is set.
+	retry llmpkg.LogicalRetryConfig
+}
+
+// retryConfig returns how a failed model request is retried.
+func (e *Executor) retryConfig() llmpkg.LogicalRetryConfig {
+	if e.retry.MaxAttempts > 0 {
+		return e.retry
+	}
+	return llmpkg.DefaultLogicalRetryConfig()
+}
+
+// newToolExecutor makes the executor of the tool calls of an attempt.
+func (e *Executor) newToolExecutor(ctx context.Context, workDir string, cfg *ir.LLMConfig) *agenttools.ToolExecutor {
+	executor := agenttools.NewToolExecutor(e.toolRegistry, workDir)
+	executor.SetResultLimit(agenttools.ToolResultMaxBytes(ctx, cfg))
+	return executor
 }
 
 // newChatExecutor creates a new chat executor from a step configuration.
@@ -110,7 +133,7 @@ func newChatExecutor(ctx context.Context, step ir.Step) (executor.Executor, erro
 		return nil, fmt.Errorf("llm configuration is required for chat step")
 	}
 	// Handler steps skip load-time step validation.
-	if err := validateOutputSchema(step); err != nil {
+	if err := validateStep(step); err != nil {
 		return nil, err
 	}
 
@@ -125,9 +148,10 @@ func newChatExecutor(ctx context.Context, step ir.Step) (executor.Executor, erro
 
 	// Parse provider type. A provider carrying a value reference only has a final
 	// value once the step runs, so leave it unparsed here and let
-	// createProviderForModel reject an unsupported value after resolution.
+	// createProviderForModel reject an unsupported value after resolution. A
+	// model on a connection takes no provider.
 	var providerType llmpkg.ProviderType
-	if !cmnvalue.HasValueReference(primaryProvider) {
+	if models[0].Connection == "" && !cmnvalue.HasValueReference(primaryProvider) {
 		var err error
 		providerType, err = llmpkg.ParseProviderType(primaryProvider)
 		if err != nil {
@@ -175,8 +199,8 @@ func newChatExecutor(ctx context.Context, step ir.Step) (executor.Executor, erro
 	}
 
 	// Initialize tool registry if tools are configured
-	if cfg.HasTools() {
-		registry, err := NewToolRegistry(ctx, cfg.Tools)
+	if cfg.HasTools() || cfg.HasSkills() {
+		registry, err := agenttools.BuildToolRegistry(ctx, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize tool registry: %w", err)
 		}
@@ -236,6 +260,19 @@ func (e *Executor) SetPushBackContext(inputs map[string]string, iteration int) {
 // This implements the SubRunProvider interface for UI drill-down functionality.
 func (e *Executor) GetSubRuns() []ir.SubDAGRun {
 	return e.collectedSubRuns
+}
+
+// GetSkillDefinitions returns the skills that the effective catalog offered to
+// the LLM. This implements the SkillDefinitionProvider interface.
+func (e *Executor) GetSkillDefinitions() []ir.SkillDefinition {
+	return e.savedSkillDefinitions
+}
+
+// recordCatalog keeps the tools and the skills that the step offers, for the
+// record of the run.
+func (e *Executor) recordCatalog(ctx context.Context, tools []ir.ToolDefinition) {
+	e.savedToolDefinitions = tools
+	e.savedSkillDefinitions = e.toolRegistry.SkillSet().Definitions(maskSecretText(ctx))
 }
 
 // GetToolDefinitions returns the tool definitions that were available to the LLM.
@@ -415,8 +452,28 @@ func maskSecretsForProvider(ctx context.Context, msgs []ir.LLMMessage) []ir.LLMM
 	return runtime.MaskSecretsForProvider(ctx, msgs)
 }
 
+// maskSecretText returns a function that masks the secret values of the run
+// in a text that joins the messages after maskSecretsForProvider.
+func maskSecretText(ctx context.Context) func(string) string {
+	return func(text string) string {
+		return maskSecretsForProvider(ctx, []ir.LLMMessage{{Content: text}})[0].Content
+	}
+}
+
 // Run executes the chat request.
 func (e *Executor) Run(ctx context.Context) error {
+	if err := refuseWithoutGateway(ctx, e.step); err != nil {
+		return err
+	}
+	// The start checks run before any model request, also with an empty
+	// list, and the attempt spans the model fallbacks.
+	if e.step.LLM.MCPServers != nil {
+		session, err := e.startMCP(ctx)
+		if err != nil {
+			return err
+		}
+		defer session.Close(ctx)
+	}
 	allMessages, err := e.executionMessages(ctx)
 	if err != nil {
 		return err
@@ -484,12 +541,24 @@ func (e *Executor) runWithModel(ctx context.Context, model ir.ModelEntry, allMes
 		effectiveCfg.Stream = new(false)
 	}
 
+	if model.Connection != "" {
+		provider, transport, err := e.connectionProvider(ctx, model.Connection)
+		if err != nil {
+			return err
+		}
+		return connectionError(model.Connection, transport, e.runProvider(ctx, provider, allMessages, effectiveCfg))
+	}
+
 	// Create provider for this model
 	provider, err := e.createProviderForModel(ctx, model, effectiveCfg)
 	if err != nil {
 		return err
 	}
+	return e.runProvider(ctx, provider, allMessages, effectiveCfg)
+}
 
+// runProvider sends the chat request of the step to provider.
+func (e *Executor) runProvider(ctx context.Context, provider llmpkg.Provider, allMessages []ir.LLMMessage, effectiveCfg *ir.LLMConfig) error {
 	// A structured answer is never streamed.
 	if e.answer != nil {
 		return e.runStructuredForModel(ctx, provider, allMessages, effectiveCfg)
@@ -539,7 +608,7 @@ func (e *Executor) runSimpleForModel(ctx context.Context, provider llmpkg.Provid
 			return err
 		}
 	} else {
-		resp, err := llmpkg.ChatWithRetry(ctx, retryingChatProvider{Provider: provider}, req, llmpkg.DefaultLogicalRetryConfig())
+		resp, err := llmpkg.ChatWithRetry(ctx, retryingChatProvider{Provider: provider}, req, e.retryConfig())
 		if err != nil {
 			return fmt.Errorf("chat request failed: %w", err)
 		}
@@ -582,13 +651,12 @@ func (e *Executor) runWithToolsForModel(ctx context.Context, provider llmpkg.Pro
 	workDir := runtime.GetEnv(ctx).WorkingDir
 
 	// Initialize tool executor for running DAGs
-	e.toolExecutor = NewToolExecutor(e.toolRegistry, workDir)
+	e.toolExecutor = e.newToolExecutor(ctx, workDir, cfg)
 
 	// Get tools in LLM format
 	tools := e.toolRegistry.ToLLMTools()
 
-	// Store tool definitions for UI visibility
-	e.savedToolDefinitions = toolDefinitions(tools)
+	e.recordCatalog(ctx, e.toolRegistry.ToolDefinitions())
 
 	logger.Info(ctx, "Starting tool-enabled chat execution",
 		slog.Int("tool_count", len(tools)),
@@ -641,7 +709,7 @@ func (e *Executor) executeToolStep(
 
 	req := &llmpkg.ChatRequest{
 		Model:       cfg.Model,
-		Messages:    conv.request(ctx),
+		Messages:    e.toolRegistry.SkillSet().Apply(conv.request(ctx), maskSecretText(ctx)),
 		Temperature: cfg.Temperature,
 		MaxTokens:   cfg.MaxTokens,
 		TopP:        cfg.TopP,
@@ -652,7 +720,7 @@ func (e *Executor) executeToolStep(
 	}
 
 	// Execute request
-	resp, err := llmpkg.ChatWithRetry(ctx, retryingChatProvider{Provider: provider}, req, llmpkg.DefaultLogicalRetryConfig())
+	resp, err := llmpkg.ChatWithRetry(ctx, retryingChatProvider{Provider: provider}, req, e.retryConfig())
 	if err != nil {
 		return false, fmt.Errorf("chat request failed: %w", err)
 	}
@@ -673,7 +741,7 @@ func (e *Executor) executeToolStep(
 }
 
 func (e *Executor) runStreamForModel(ctx context.Context, provider llmpkg.Provider, req *llmpkg.ChatRequest) (string, *llmpkg.Usage, error) {
-	retryCfg := llmpkg.DefaultLogicalRetryConfig()
+	retryCfg := e.retryConfig()
 	req = llmpkg.NormalizeChatRequest(req)
 
 	for attempt := 1; attempt <= retryCfg.MaxAttempts; attempt++ {
@@ -818,11 +886,8 @@ func (e *Executor) processToolCalls(
 		result := tcr.Result
 		toolMsg := ir.LLMMessage{
 			Role:       ir.LLMRoleTool,
-			Content:    result.Content,
+			Content:    e.toolExecutor.MessageContent(result),
 			ToolCallID: result.ToolCallID,
-		}
-		if result.Error != "" {
-			toolMsg.Content = fmt.Sprintf("Error: %s", result.Error)
 		}
 		conv.add(toolMsg, nil)
 
@@ -830,6 +895,9 @@ func (e *Executor) processToolCalls(
 			e.collectedSubRuns = append(e.collectedSubRuns, tcr.SubRun)
 		}
 
+		if tcr.Logged {
+			continue
+		}
 		contentPreview := result.Content
 		if len(contentPreview) > 200 {
 			contentPreview = stringutil.TruncUTF8Bytes(contentPreview, 200) + "..."

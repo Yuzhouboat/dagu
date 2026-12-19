@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package api_test
@@ -1114,6 +1114,7 @@ func TestListWikiPagesSortParamsForwarded(t *testing.T) {
 }
 
 func TestWikiPageMutationsNotify(t *testing.T) {
+	t.Parallel()
 	store := &mockWikiStore{pages: make(map[string]*wiki.Page)}
 	var notifications int
 	setup := newWikiPageTestSetupWithStoreOptions(t, store, nil, apiv1.WithWikiMutationNotifier(func() {

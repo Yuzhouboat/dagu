@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package store_test
@@ -190,9 +190,11 @@ func TestDispatchTaskStore_ExpirePending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := heldStore(t, time.Hour)
-	now := time.Now()
 
 	require.NoError(t, s.Enqueue(ctx, boundTask("gone")))
+	// The store keeps enqueue times in milliseconds, and expires only tasks
+	// enqueued before the cutoff, so the cutoff is a millisecond later.
+	now := time.Now().Add(time.Millisecond)
 	expired, err := s.ExpirePending(ctx, "key-gone", "worker node is offline", now, now)
 	require.NoError(t, err)
 	assert.True(t, expired)
@@ -282,4 +284,40 @@ func TestDispatchTaskStore_ExpiredRefusedOnEarlierClock(t *testing.T) {
 	listed, err := s.ListExpiredHeld(ctx, now)
 	require.NoError(t, err)
 	require.Len(t, listed, 1, "an expired task is listed before its HoldUntil")
+}
+
+// ProjectTask finds a project's pending, held, and claimed tasks, its
+// library runs' included, also those another coordinator queued, and names
+// the run each starts.
+func TestDispatchTaskStore_ProjectTask(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	col := testutil.NewMemoryBackend().Collection("dispatch_tasks")
+	s := store.NewDispatchTaskStore(col, store.WithDispatchReservationTTL(time.Hour))
+	other := store.NewDispatchTaskStore(col, store.WithDispatchReservationTTL(time.Hour))
+	has := func(projectID string) bool {
+		t.Helper()
+		found, err := s.ProjectTask(ctx, projectID)
+		require.NoError(t, err)
+		return found != nil
+	}
+	require.False(t, has("ops"))
+
+	held := heldTask("held", time.Now().Add(time.Hour))
+	held.Project = dispatch.ProjectScope{ID: "ops", Library: true}
+	require.NoError(t, other.Enqueue(ctx, held))
+	assert.True(t, has("ops"), "a held task of the project's library")
+	assert.False(t, has("billing"))
+	found, err := s.ProjectTask(ctx, "ops")
+	require.NoError(t, err)
+	assert.Equal(t, held.DAGRunID, found.DAGRunID)
+	assert.Equal(t, held.Target, found.Target)
+
+	claimed, err := s.ClaimNext(ctx, dispatch.DispatchTaskClaim{WorkerID: "w", PollerID: "p", Labels: map[string]string{"type": "cpu"}, Projects: true})
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.True(t, has("ops"), "a claimed task")
+
+	require.NoError(t, s.DeleteClaim(ctx, claimed.ClaimToken))
+	assert.False(t, has("ops"))
 }

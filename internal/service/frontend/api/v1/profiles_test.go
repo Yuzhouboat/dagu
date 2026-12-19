@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package api_test
@@ -29,6 +29,7 @@ import (
 )
 
 func TestRuntimeProfilesAPI_CreateSetEntriesDoesNotReturnPlaintext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	api, profileStore, secretStore := newRuntimeProfilesTestAPI(t)
 
@@ -100,6 +101,7 @@ func TestRuntimeProfilesAPI_CreateSetEntriesDoesNotReturnPlaintext(t *testing.T)
 }
 
 func TestRuntimeProfilesAPI_RejectsReservedDaguKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	api, _, _ := newRuntimeProfilesTestAPI(t)
 
@@ -124,6 +126,7 @@ func TestRuntimeProfilesAPI_RejectsReservedDaguKey(t *testing.T) {
 }
 
 func TestRuntimeProfilesAPI_GlobalDefaultsUseProfileStoreAndMaskSecrets(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	api, profileStore, secretStore := newRuntimeProfilesTestAPI(t)
 
@@ -193,6 +196,7 @@ func TestRuntimeProfilesAPI_GlobalDefaultsUseProfileStoreAndMaskSecrets(t *testi
 }
 
 func TestRuntimeProfilesAPI_WorkspaceDefaultsUseProfileStore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	backend := testutil.NewMemoryBackend()
 	profileStore, err := persiststore.NewProfileStore(backend.Collection("profiles"))
@@ -243,6 +247,7 @@ func TestRuntimeProfilesAPI_WorkspaceDefaultsUseProfileStore(t *testing.T) {
 }
 
 func TestRuntimeProfilesAPI_WorkspaceDefaultProfileSetGetClear(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	backend := testutil.NewMemoryBackend()
 	profileStore, err := persiststore.NewProfileStore(backend.Collection("profiles"))
@@ -350,6 +355,7 @@ func TestRuntimeProfilesAPI_WorkspaceDefaultProfileSetGetClear(t *testing.T) {
 }
 
 func TestRuntimeProfilesAPI_WorkspaceDefaultsAuthorizeBeforeWorkspaceLookup(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	viewerToken := createRuntimeProfileUserToken(
@@ -367,6 +373,7 @@ func TestRuntimeProfilesAPI_WorkspaceDefaultsAuthorizeBeforeWorkspaceLookup(t *t
 }
 
 func TestRuntimeProfilesAPI_ProtectedProfileUseRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	managerToken := createRuntimeProfileUserToken(
@@ -423,9 +430,11 @@ steps:
 	}).WithBearerToken(adminToken).ExpectStatus(http.StatusOK).Send(t)
 }
 
-// A backfill runs every slot with its profile, so a protected profile needs
-// an administrator, as it does for a single run.
+// A backfill runs every slot with its profile, so naming a protected profile
+// needs an administrator, as it does for a single run. The DAG's saved
+// default needs none, protected or not: an administrator already chose it.
 func TestRuntimeProfilesAPI_ProtectedProfileBackfillRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	operatorToken := createRuntimeProfileUserToken(
@@ -468,9 +477,19 @@ steps:
 	backfill(operatorToken, "prod", http.StatusForbidden)
 	backfill(adminToken, "prod", http.StatusOK)
 	backfill(operatorToken, "missing", http.StatusNotFound)
+
+	prod := apigen.RuntimeProfileName("prod")
+	server.Client().Put(fmt.Sprintf("/api/v1/dags/%s/settings", dagName), apigen.UpdateDAGSettingsJSONRequestBody{
+		Profile: &prod,
+	}).WithBearerToken(adminToken).ExpectStatus(http.StatusOK).Send(t)
+	backfill(operatorToken, "", http.StatusOK)
+	backfill(operatorToken, "prod", http.StatusForbidden)
+	server.Client().Get(fmt.Sprintf("/api/v1/dags/%s/slots?from=2025-10-01&to=2025-10-02", dagName)).
+		WithBearerToken(operatorToken).ExpectStatus(http.StatusOK).Send(t)
 }
 
 func TestRuntimeProfilesAPI_DAGDefaultProfile(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	managerToken := createRuntimeProfileUserToken(
@@ -580,6 +599,7 @@ func TestRuntimeProfilesAPI_WorkspaceDefaultProfileNeedsProjectsOff(t *testing.T
 // draft of, as a start of that file would, also a protected one without an
 // administrator. Without draftOf it runs without a profile.
 func TestRuntimeProfilesAPI_DraftUsesTheDefaultProfileOfItsFile(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	developerToken := createRuntimeProfileUserToken(
@@ -637,6 +657,7 @@ steps:
 }
 
 func TestRuntimeProfilesAPI_WorkspaceDefaultProfileRun(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	managerToken := createRuntimeProfileUserToken(
@@ -693,6 +714,7 @@ steps:
 }
 
 func TestRuntimeProfilesAPI_ProtectedProfileManagementRequiresAdmin(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t)
 	adminToken := getAdminToken(t, server)
 	managerToken := createRuntimeProfileUserToken(
@@ -749,6 +771,7 @@ func TestRuntimeProfilesAPI_ProtectedProfileManagementRequiresAdmin(t *testing.T
 }
 
 func TestRuntimeProfilesAPI_RetryInheritsProtectedProfileWithoutAdmin(t *testing.T) {
+	t.Parallel()
 	server := setupBuiltinAuthServer(t, func(cfg *config.Config) {
 		cfg.Queues.Enabled = true
 		cfg.Queues.Config = []config.QueueConfig{
@@ -805,6 +828,7 @@ steps:
 }
 
 func TestRuntimeProfilesAPI_SetSecretDeletesCreatedSecretWhenProfileUpdateFails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, profileStore, secretStore := newRuntimeProfilesTestAPI(t)
 
@@ -832,6 +856,7 @@ func TestRuntimeProfilesAPI_SetSecretDeletesCreatedSecretWhenProfileUpdateFails(
 }
 
 func TestRuntimeProfilesAPI_SetSecretDoesNotRotateExistingSecretWhenProfileUpdateFails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, profileStore, secretStore := newRuntimeProfilesTestAPI(t)
 

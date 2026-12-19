@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package api
@@ -630,7 +630,7 @@ func hasArtifactEntries(archiveDir string) bool {
 		return false
 	}
 
-	info, err := os.Stat(archiveDir)
+	info, err := os.Stat(archiveDir) // #nosec G703 -- callers pass the archive directory stored with a run.
 	if err != nil || !info.IsDir() {
 		return false
 	}
@@ -713,6 +713,21 @@ func toNode(node *ir.Node) api.Node {
 			Failure: ptrOf(api.NodeConnectionFailure(conn.Failure)),
 		}
 	}
+	result.ConnectionCause = ptrOf(node.ConnectionCause)
+	if len(node.MCPConnections) > 0 {
+		conns := make([]api.NodeMCPConnection, len(node.MCPConnections))
+		for i, conn := range node.MCPConnections {
+			conns[i] = api.NodeMCPConnection{
+				Name:        conn.Name,
+				Account:     ptrOf(conn.Account),
+				LastOutcome: ptrOf(conn.LastOutcome),
+				Failure:     ptrOf(api.NodeMCPConnectionFailure(conn.Failure)),
+			}
+		}
+		result.McpConnections = &conns
+	}
+	result.McpCalls = ptrOf(node.MCPCalls)
+	result.McpRefused = ptrOf(node.MCPRefused)
 	if node.Build != nil {
 		result.Build = &api.BuildExecution{
 			Decision:           api.BuildExecutionDecision(node.Build.Decision),
@@ -1235,6 +1250,24 @@ func toToolDefinitions(defs []ir.ToolDefinition) *[]api.ToolDefinition {
 			Name:        def.Name,
 			Description: ptrOf(def.Description),
 			Parameters:  ptrOf(def.Parameters),
+			Source:      ptrOf(def.Source),
+		}
+	}
+
+	return &result
+}
+
+func toSkillDefinitions(defs []ir.SkillDefinition) *[]api.SkillDefinition {
+	if len(defs) == 0 {
+		return nil
+	}
+
+	result := make([]api.SkillDefinition, len(defs))
+	for i, def := range defs {
+		result[i] = api.SkillDefinition{
+			Name:        def.Name,
+			Description: ptrOf(def.Description),
+			Hash:        ptrIfNotEmpty(def.Hash),
 		}
 	}
 
@@ -1256,6 +1289,10 @@ func authoredOutputDeclarations(declarations []ir.StepOutputDeclaration) []api.S
 		}
 		if declaration.Path != "" {
 			output.Path = &declaration.Path
+		}
+		if declaration.Display != "" {
+			display := api.StepOutputDeclarationDisplay(declaration.Display)
+			output.Display = &display
 		}
 		outputs = append(outputs, output)
 	}

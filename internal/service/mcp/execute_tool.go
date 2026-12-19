@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package mcp
@@ -94,6 +94,12 @@ type executeInput struct {
 	AttemptID string
 	// Backfill holds the fields of the backfill actions.
 	Backfill backfillInput
+	// AddWorker holds the fields of the add_worker action.
+	AddWorker addWorkerInput
+	// Project names the project of the action while projects are on.
+	Project string
+	// Library addresses the library DAGs that run in the project.
+	Library bool
 }
 
 func executeToolInputSchema() json.RawMessage {
@@ -102,8 +108,8 @@ func executeToolInputSchema() json.RawMessage {
 		"properties": {
 			"action": {
 				"type": "string",
-				"enum": ["start", "enqueue", "retry", "stop", "approve", "reject", "push_back", "backfill", "backfill_resume", "backfill_cancel"],
-				"description": "Execution action. approve, reject, and push_back decide a step that waits for a person: an approval gate or a human task, as listed under the steps of dagu_read target=run. approve completes a human task; human tasks cannot be rejected. backfill plans and submits runs of the DAG for past schedule slots, oldest first; backfill_resume runs again a backfill's slots that have not succeeded; backfill_cancel cancels one."
+				"enum": ["start", "enqueue", "retry", "stop", "approve", "reject", "push_back", "backfill", "backfill_resume", "backfill_cancel", "add_worker"],
+				"description": "Execution action. approve, reject, and push_back decide a step that waits for a person: an approval gate or a human task, as listed under the steps of dagu_read target=run. approve completes a human task; human tasks cannot be rejected. backfill plans and submits runs of the DAG for past schedule slots, oldest first; backfill_resume runs again a backfill's slots that have not succeeded; backfill_cancel cancels one. add_worker, admin only, returns whether the coordinators accept workers from other hosts and what to change, and with address creates a worker invite once they do; it takes no name."
 			},
 			"targetType": {
 				"type": "string",
@@ -112,7 +118,7 @@ func executeToolInputSchema() json.RawMessage {
 			},
 			"name": {
 				"type": "string",
-				"description": "DAG name. Required for every execution action."
+				"description": "DAG name. Required for every execution action except add_worker."
 			},
 			"spec": {
 				"type": "string",
@@ -149,7 +155,7 @@ func executeToolInputSchema() json.RawMessage {
 			"labels": {
 				"type": "array",
 				"items": {"type": "string"},
-				"description": "Additional labels, each as key=value or key-only."
+				"description": "Additional labels, each as key=value or key-only. For add_worker: worker labels put into the commands, not the invite, each key or key=value as a worker accepts at start: a key holds only letters, digits, -, _, and ., a value only those and /, each key once, and not os or arch."
 			},
 			"targetNodes": {
 				"type": "array",
@@ -232,6 +238,18 @@ func executeToolInputSchema() json.RawMessage {
 				"type": "boolean",
 				"description": "For backfill_cancel: also stop the backfill's running and waiting runs."
 			},
+			"address": {
+				"type": "string",
+				"description": "For add_worker: the host:port workers dial to reach the coordinator: one IP address without a zone or one DNS name, and not 0.0.0.0, [::], a loopback or link-local address, localhost, or a container ID. Without it, add_worker creates no invite."
+			},
+			"reusable": {
+				"type": "boolean",
+				"description": "For add_worker: true for an invite any number of workers join with, as the kubernetes command needs. Defaults to false: one worker."
+			},
+			"expiresIn": {
+				"type": "string",
+				"description": "For add_worker: how long the invite lasts, a positive Go duration such as 24h. Defaults to 24h for a single-use invite and none for a reusable one."
+			},
 			"waitTimeoutSeconds": {
 				"type": "integer",
 				"minimum": 1,
@@ -239,14 +257,17 @@ func executeToolInputSchema() json.RawMessage {
 				"description": "Maximum seconds to wait when wait is true. Defaults to 60. On timeout the output has completed=false and the run keeps executing."
 			}
 		},
-		"required": ["action", "name"],
+		"required": ["action"],
 		"additionalProperties": false
 	}`)
 }
 
 type executeToolError struct {
-	Code       string
-	Message    string
+	Code    string
+	Message string
+	// Reason is the API's stable name for why the call failed, when it
+	// gives one.
+	Reason     string
 	Action     string
 	TargetType string
 	DAGName    string
@@ -265,23 +286,61 @@ func (svc *Service) executeTool(ctx context.Context, req *mcpsdk.CallToolRequest
 		raw = req.Params.Arguments
 	}
 
-	input, executeErr := parseExecuteToolInput(raw)
+	input, executeErr := parseExecuteToolInput(raw, svc.projectsEnabled())
 	if executeErr != nil {
 		return executeErrorResult(executeErr), nil
 	}
 
-	result, output, err := auditToolCall(ctx, svc.api, req, toolExecute, executeAuditMetadata(input), func(ctx context.Context) (*mcpsdk.CallToolResult, map[string]any, error) {
-		return svc.executeToolImpl(ctx, input)
+	scoped, scopeErr := ctx, error(nil)
+	if input.Action != executeActionAddWorker {
+		scoped, scopeErr = svc.inProject(ctx, input.ref())
+	}
+	result, output, err := auditToolCall(scoped, svc.api, req, toolExecute, executeAuditMetadata(input), func(ctx context.Context) (*mcpsdk.CallToolResult, map[string]any, error) {
+		if scopeErr != nil {
+			return nil, nil, scopeErr
+		}
+		result, output, err := svc.executeToolImpl(ctx, input)
+		if err != nil && (input.TargetType == executeTargetTypeDAG || input.Action == executeActionBackfill) {
+			err = svc.explainMissingDAG(ctx, input.Name, err)
+		}
+		return result, output, err
 	})
 	if err != nil {
 		executeErr := classifyExecuteToolError(input, err)
-		if executeErr.Details == nil && executeErr.Code == executeErrorResourceNotFound && input.TargetType == executeTargetTypeDAG {
-			executeErr.Details = svc.didYouMeanDetails(ctx, input.Name)
+		if executeErr.Details == nil && executeErr.Code == executeErrorResourceNotFound && input.TargetType == executeTargetTypeDAG && scopeErr == nil {
+			executeErr.Details = svc.didYouMeanDetails(scoped, input.Name)
 		}
 		return executeErrorResult(executeErr), nil
 	}
+	input.ref().scopeData(output)
+	input.ref().scopeLinks(result)
 	result.StructuredContent = output
 	return result, nil
+}
+
+// libraryRunName returns the name of the runs of the library DAG in the
+// file called fileName, or fileName when the file cannot be read.
+func (svc *Service) libraryRunName(ctx context.Context, fileName string) string {
+	resp, err := svc.apiIn(ctx).GetDAGDetails(ctx, daguapi.GetDAGDetailsRequestObject{FileName: daguapi.DAGFileName(fileName)})
+	if err != nil {
+		return fileName
+	}
+	var dag *daguapi.DAGDetails
+	switch r := resp.(type) {
+	case daguapi.GetDAGDetails200JSONResponse:
+		dag = r.Dag
+	case *daguapi.GetDAGDetails200JSONResponse:
+		dag = r.Dag
+	}
+	if dag == nil || dag.Name == "" {
+		return fileName
+	}
+	return dag.Name
+}
+
+// ref returns the project an execute action addresses.
+func (input executeInput) ref() projectRef {
+	return projectRef{name: input.Project, library: input.Library}
 }
 
 func (svc *Service) executeToolImpl(ctx context.Context, input executeInput) (*mcpsdk.CallToolResult, map[string]any, error) {
@@ -290,6 +349,9 @@ func (svc *Service) executeToolImpl(ctx context.Context, input executeInput) (*m
 	}
 	if isBackfillAction(input.Action) {
 		return svc.executeBackfill(ctx, input)
+	}
+	if input.Action == executeActionAddWorker {
+		return svc.addWorker(ctx, input)
 	}
 
 	var (
@@ -318,6 +380,11 @@ func (svc *Service) executeToolImpl(ctx context.Context, input executeInput) (*m
 	if err != nil {
 		return nil, nil, err
 	}
+	if input.Action == executeActionStart && input.Library {
+		// A library run keeps the name its file gives it, which may differ
+		// from the file's name, and is addressed by it.
+		input.Name = svc.libraryRunName(ctx, input.Name)
+	}
 
 	output := map[string]any{
 		"action":     input.Action,
@@ -340,8 +407,8 @@ func (svc *Service) executeToolImpl(ctx context.Context, input executeInput) (*m
 		message = stepDecisionMessage(input)
 	}
 	if input.Name != "" && dagRunID != "" {
-		run := runURI(input.Name, dagRunID)
-		logs := runLogsURI(input.Name, dagRunID)
+		run := input.ref().scopeURI(runURI(input.Name, dagRunID))
+		logs := input.ref().scopeURI(runLogsURI(input.Name, dagRunID))
 		output["runUri"] = run
 		output["logsUri"] = logs
 		links = append(links, resourceLink{
@@ -391,7 +458,7 @@ func (svc *Service) waitForRun(ctx context.Context, input executeInput, dagRunID
 
 	output["completed"] = false
 	for {
-		result, err := svc.api.GetDAGRunDetailsWithOutputsData(ctx, input.Name, dagRunID, "")
+		result, err := svc.apiIn(ctx).GetDAGRunDetailsWithOutputsData(ctx, input.Name, dagRunID, "")
 		if err == nil {
 			raw := result.Details
 			run, detailsErr := dagRunDetailsFromResponse(raw)
@@ -461,7 +528,9 @@ func isTransientWaitError(action string, err error) bool {
 		errors.Is(err, dagrun.ErrNoStatusData)
 }
 
-func parseExecuteToolInput(raw json.RawMessage) (executeInput, *executeToolError) {
+// parseExecuteToolInput parses the execute tool's arguments. While projects
+// are on, it takes project and library too.
+func parseExecuteToolInput(raw json.RawMessage, projects bool) (executeInput, *executeToolError) {
 	if len(raw) == 0 {
 		raw = json.RawMessage(`{}`)
 	}
@@ -542,12 +611,28 @@ func parseExecuteToolInput(raw json.RawMessage) (executeInput, *executeToolError
 			input.Reason, parseErr = executeStringField(field, value)
 		case executeFieldAttemptID:
 			input.AttemptID, parseErr = executeStringField(field, value)
+		case fieldProject:
+			if !projects {
+				parseErr = unknownFieldError(field)
+				break
+			}
+			input.Project, parseErr = executeStringField(field, value)
+		case fieldLibrary:
+			if !projects {
+				parseErr = unknownFieldError(field)
+				break
+			}
+			input.Library, parseErr = executeBoolField(field, value)
 		default:
 			if isBackfillField(field) {
 				parseErr = parseBackfillField(&input.Backfill, field, value)
 				break
 			}
-			parseErr = executeInputError("Unknown field "+field+".", field)
+			if isAddWorkerField(field) {
+				parseErr = parseAddWorkerField(&input.AddWorker, field, value)
+				break
+			}
+			parseErr = unknownFieldError(field)
 		}
 		if parseErr != nil {
 			return executeInput{}, parseErr
@@ -555,6 +640,9 @@ func parseExecuteToolInput(raw json.RawMessage) (executeInput, *executeToolError
 	}
 
 	if executeErr := validateExecuteInput(&input, provided); executeErr != nil {
+		return executeInput{}, executeErr
+	}
+	if executeErr := validateExecuteProject(input, provided); executeErr != nil {
 		return executeInput{}, executeErr
 	}
 	return input, nil
@@ -605,12 +693,19 @@ func validateExecuteInput(input *executeInput, provided map[string]bool) *execut
 		executeActionApprove, executeActionReject, executeActionPushBack:
 	case executeActionBackfill, executeActionBackfillResume, executeActionBackfillCancel:
 		return validateBackfillInput(input, provided)
+	case executeActionAddWorker:
+		// The fields are checked after the caller's access, in addWorker.
+		input.AddWorker.Fields = provided
+		return nil
 	default:
 		return executeInputError("Unsupported execute action.", executeFieldAction)
 	}
 	for field := range provided {
 		if isBackfillField(field) {
 			return executeInputError("The "+field+" field is only valid for backfill, backfill_resume, and backfill_cancel.", field)
+		}
+		if isAddWorkerField(field) {
+			return executeInputError("The "+field+" field is only valid for add_worker.", field)
 		}
 	}
 	decision := isStepDecisionAction(input.Action)
@@ -723,6 +818,45 @@ func validateExecuteInput(input *executeInput, provided map[string]bool) *execut
 	return nil
 }
 
+// validateExecuteProject checks the project fields of input, as the REST
+// path of its action takes them: every action but add_worker takes
+// project, and only a start of a DAG, a retry, and a stop take library.
+func validateExecuteProject(input executeInput, provided map[string]bool) *executeToolError {
+	if input.Action == executeActionAddWorker {
+		for _, field := range []string{fieldProject, fieldLibrary} {
+			if provided[field] {
+				return executeInputError(projectFieldHint(field, "add_worker"), field)
+			}
+		}
+		return nil
+	}
+	if !input.Library {
+		return nil
+	}
+	switch {
+	case input.Action == executeActionStart && input.TargetType == executeTargetTypeDAG,
+		input.Action == executeActionRetry, input.Action == executeActionStop:
+		return nil
+	case input.Action == executeActionEnqueue:
+		return executeInputError("The library field does not apply to enqueue: library runs are not queued; start the library DAG with action=start instead.", fieldLibrary)
+	default:
+		what := "action " + input.Action
+		if input.Action == executeActionStart {
+			what = "targetType " + input.TargetType
+		}
+		return executeInputError(projectFieldHint(fieldLibrary, what), fieldLibrary)
+	}
+}
+
+// unknownFieldError refuses a field dagu_execute does not know. It names
+// the field unless the name holds an invite, which no output repeats.
+func unknownFieldError(field string) *executeToolError {
+	if holdsInvite(field) {
+		return executeInputError("Unknown field.", "")
+	}
+	return executeInputError("Unknown field "+field+".", field)
+}
+
 func executeInputError(message, field string) *executeToolError {
 	return &executeToolError{
 		Code:    executeErrorInvalidToolInput,
@@ -740,17 +874,24 @@ func classifyExecuteToolError(input executeInput, err error) *executeToolError {
 		DAGName:    input.Name,
 		DAGRunID:   input.DAGRunID,
 	}
+	if input.Action == executeActionAddWorker {
+		// add_worker takes no target, DAG, or run, so a value it refuses in
+		// one of those fields is not repeated.
+		out.TargetType, out.DAGName, out.DAGRunID = "", "", ""
+	}
 
 	if executeErr, ok := errors.AsType[*executeToolError](err); ok {
 		out.Code = executeErr.Code
 		out.Message = executeErr.Message
 		out.Field = executeErr.Field
+		out.Reason = executeErr.Reason
 		out.Details = executeErr.Details
 		return out
 	}
 
 	if apiErr, ok := errors.AsType[*frontendapi.Error](err); ok {
 		out.Message = apiErr.Message
+		out.Reason, _ = apiErr.Details["reason"].(string)
 		switch apiErr.HTTPStatus {
 		case http.StatusUnauthorized:
 			out.Code = executeErrorUnauthenticated
@@ -768,6 +909,11 @@ func classifyExecuteToolError(input executeInput, err error) *executeToolError {
 		return out
 	}
 
+	if errors.Is(err, dagrun.ErrNoStatusData) {
+		out.Code = executeErrorResourceUnavailable
+		out.Message = err.Error()
+		return out
+	}
 	if isReadResourceNotFound(err) {
 		out.Code = executeErrorResourceNotFound
 		out.Message = err.Error()
@@ -799,6 +945,9 @@ func executeErrorResult(err *executeToolError) *mcpsdk.CallToolResult {
 	}
 	if err.Field != "" {
 		output["field"] = err.Field
+	}
+	if err.Reason != "" {
+		output["reason"] = err.Reason
 	}
 	if err.Details != nil {
 		output["details"] = err.Details

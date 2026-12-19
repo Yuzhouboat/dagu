@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Yota Hamada
+// Copyright The Dagu Authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package backfill_test
@@ -130,7 +130,7 @@ func (f *dispatchFixture) finish(runID string, status ir.Status) {
 
 // finishRetrying fails a queued run that the DAG's retry policy retries up
 // to limit times, after retries of them, as a run created at created.
-func (f *dispatchFixture) finishRetrying(runID string, retries, limit int, created time.Time) {
+func (f *dispatchFixture) finishRetrying(runID string, retries, limit int, created time.Time, unsettled bool) {
 	f.t.Helper()
 	attempt, err := f.repository.FindAttempt(f.ctx, ir.NewDAGRunRef(f.dag.Name, runID))
 	require.NoError(f.t, err)
@@ -140,6 +140,9 @@ func (f *dispatchFixture) finishRetrying(runID string, retries, limit int, creat
 	current.Status, current.FinishedAt = ir.Failed, f.clock.Format(time.RFC3339)
 	current.AutoRetryCount, current.AutoRetryLimit = retries, limit
 	current.CreatedAt = created.UnixMilli()
+	if unsettled {
+		current.Nodes = []*ir.Node{{Step: ir.Step{Name: "act"}, Status: ir.NodeFailed, Unsettled: true}}
+	}
 	require.NoError(f.t, attempt.Write(f.ctx, *current))
 	require.NoError(f.t, attempt.Close(f.ctx))
 }
@@ -340,6 +343,49 @@ func TestDispatchRunsSlotsInOrder(t *testing.T) {
 	assert.True(t, f.record(record.ID).Open(), "the last run has just finished")
 	f.tick()
 	assert.Equal(t, backfill.StatusSucceeded, f.record(record.ID).Status)
+}
+
+// The dispatcher reports the DAGs whose backfill was open at its last tick,
+// so a run end of any other DAG need not wake it.
+func TestDispatchReportsDAGsWithOpenBackfill(t *testing.T) {
+	t.Parallel()
+	f := newDispatchFixture(t)
+	f.submit(backfill.Options{MaxConcurrency: 3})
+	assert.False(t, f.dispatcher.HasOpen("etl"), "no tick has read the backfill yet")
+
+	assert.Empty(t, f.dispatcher.OpenDAGs())
+
+	f.tick()
+	assert.True(t, f.dispatcher.HasOpen("etl"))
+	assert.False(t, f.dispatcher.HasOpen("other"))
+	assert.Equal(t, []string{"etl"}, f.dispatcher.OpenDAGs())
+
+	for _, runID := range f.queued {
+		f.finish(runID, ir.Succeeded)
+	}
+	f.tick()
+	f.tick()
+	assert.False(t, f.dispatcher.HasOpen("etl"), "the backfill ended")
+	assert.Empty(t, f.dispatcher.OpenDAGs())
+}
+
+// TickDAGs advances the backfills of the DAGs it names, and a backfill no
+// tick has read yet, which was submitted since the last one.
+func TestDispatchTicksNamedDAGs(t *testing.T) {
+	t.Parallel()
+	f := newDispatchFixture(t)
+	f.submit(backfill.Options{})
+
+	require.NoError(t, f.dispatcher.TickDAGs(f.ctx, []string{"other"}))
+	require.Len(t, f.queued, 1, "a backfill submitted since the last tick starts at once")
+	assert.True(t, f.dispatcher.HasOpen("etl"))
+	f.finish(f.queued[0], ir.Succeeded)
+
+	require.NoError(t, f.dispatcher.TickDAGs(f.ctx, []string{"other"}))
+	assert.Len(t, f.queued, 1, "a backfill already read waits for its own DAG or the next tick")
+
+	require.NoError(t, f.dispatcher.TickDAGs(f.ctx, []string{"etl"}))
+	assert.Len(t, f.queued, 2)
 }
 
 func TestDispatchHonorsConcurrency(t *testing.T) {
@@ -675,12 +721,14 @@ func TestRetryReopensAnEndedBackfill(t *testing.T) {
 func TestDispatchWaitsForTheRetryPolicy(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		retries int
-		window  time.Duration
-		age     time.Duration
-		waits   bool
+		retries   int
+		window    time.Duration
+		age       time.Duration
+		unsettled bool
+		waits     bool
 	}{
 		"retries left":         {retries: 0, window: 24 * time.Hour, waits: true},
+		"unsettled failure":    {retries: 0, window: 24 * time.Hour, unsettled: true},
 		"retries spent":        {retries: 2, window: 24 * time.Hour},
 		"no retry scan":        {retries: 0, window: 0},
 		"past the scan window": {retries: 0, window: time.Hour, age: 2 * time.Hour},
@@ -691,7 +739,7 @@ func TestDispatchWaitsForTheRetryPolicy(t *testing.T) {
 			f.dispatcher.RetryWindow = tc.window
 			record := f.submit(backfill.Options{})
 			f.tick()
-			f.finishRetrying(f.queued[0], tc.retries, 2, f.clock.Add(-tc.age))
+			f.finishRetrying(f.queued[0], tc.retries, 2, f.clock.Add(-tc.age), tc.unsettled)
 			f.tick()
 
 			if tc.waits {
