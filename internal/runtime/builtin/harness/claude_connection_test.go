@@ -52,7 +52,13 @@ eval "ls -A \"\$$CONFIG_ENV\"" > "$OUT/config"
 env > "$OUT/env.tmp" && mv "$OUT/env.tmp" "$OUT/env"
 if [ -f "$OUT/init" ]; then cat "$OUT/init"; : > "$OUT/init.done"; fi
 while [ ! -f "$OUT/exit" ]; do sleep 0.05; done
-if [ -f "$OUT/stream" ]; then cat "$OUT/stream"; fi
+if [ -f "$OUT/stream" ]; then
+  cat "$OUT/stream"
+elif [ "${0##*/}" = claude ]; then
+  case " $* " in
+    *" --output-format json "*) echo '{"type":"result","session_id":"` + testSessionID + `","result":"done"}' ;;
+  esac
+fi
 exit "$(cat "$OUT/exit")"
 `
 
@@ -388,7 +394,7 @@ func TestClaudeConnection(t *testing.T) {
 	assert.NotEqual(t, "/home/user/.claude", configDir)
 	assert.Empty(t, run.file(t, "config"), "the config directory holds no login and no settings")
 	args := run.file(t, "args")
-	assert.Equal(t, "-p\nReview.\n--model\nclaude-sonnet-4-6\n--setting-sources\nuser\n", args)
+	assert.Equal(t, "-p\nReview.\n--model\nclaude-sonnet-4-6\n--output-format\njson\n--setting-sources\nuser\n", args)
 	assert.NotContains(t, args, secret)
 
 	resp := message(t, env, "claude-sonnet-4-6")
@@ -403,6 +409,10 @@ func TestClaudeConnection(t *testing.T) {
 	require.NoError(t, <-done)
 	assert.True(t, closedByRelay(relayed), "the relay ends with the attempt")
 	assert.NoDirExists(t, configDir)
+	id, provider := run.exec.(executor.SessionIDProvider).GetSessionInfo()
+	assert.Equal(t, testSessionID, id)
+	assert.Equal(t, "claude", provider)
+	assert.Equal(t, "done", strings.TrimSpace(run.stdout.String()))
 	assert.NotContains(t, run.stdout.String()+run.stderr.String(), connectionKey)
 }
 
@@ -487,7 +497,7 @@ func TestClaudeTakesLLMConnectionUnderPolicy(t *testing.T) {
 	require.NoError(t, err)
 	env, done := run.start(t, run.ctx)
 	assert.True(t, strings.HasPrefix(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:"), env["ANTHROPIC_BASE_URL"])
-	assert.Equal(t, "-p\nReview.\n--model\nclaude-sonnet-4-6\n--setting-sources\nuser\n", run.file(t, "args"))
+	assert.Equal(t, "-p\nReview.\n--model\nclaude-sonnet-4-6\n--output-format\njson\n--setting-sources\nuser\n", run.file(t, "args"))
 	resp := message(t, env, "claude-sonnet-4-6")
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)

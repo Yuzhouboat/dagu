@@ -2147,7 +2147,7 @@ func TestModelConnectionRefused(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			binDir := t.TempDir()
 			marker := filepath.Join(t.TempDir(), "cli-ran")
-			script := "#!/bin/sh\necho \"$ANTHROPIC_API_KEY\" > " + marker + "\n"
+			script := "#!/bin/sh\necho \"$ANTHROPIC_API_KEY\" > " + marker + "\necho '{\"result\":\"done\"}'\n"
 			for _, name := range []string{"claude", "codex", "copilot", "opencode", "pi"} {
 				require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte(script), 0o755))
 			}
