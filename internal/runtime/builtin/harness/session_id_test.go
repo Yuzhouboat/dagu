@@ -5,6 +5,7 @@ package harness
 
 import (
 	"context"
+	"io"
 	"runtime"
 	"strings"
 	"testing"
@@ -44,7 +45,9 @@ func TestClaudeSessionResult(t *testing.T) {
 			if unwrap {
 				text = "Reply text\n"
 			}
-			assert.Equal(t, text, mustReadAll(t, result))
+			data, err := io.ReadAll(result)
+			require.NoError(t, err)
+			assert.Equal(t, text, string(data))
 		})
 	}
 }
@@ -118,7 +121,9 @@ func TestCodexJSONSession(t *testing.T) {
 	id, provider := e.GetSessionInfo()
 	assert.Equal(t, testSessionID, id)
 	assert.Equal(t, "codex", provider)
-	assert.Equal(t, text, mustReadAll(t, spool))
+	data, err := io.ReadAll(spool)
+	require.NoError(t, err)
+	assert.Equal(t, text, string(data))
 }
 
 func TestClaudeFailedSession(t *testing.T) {
